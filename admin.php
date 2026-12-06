@@ -413,12 +413,13 @@ function shawesome_admin_recommended_card( $plugin ) {
 	$name = html_entity_decode( wp_strip_all_tags( $plugin['name'] ), ENT_QUOTES, 'UTF-8' );
 
 	$actions = array(
-		wp_get_plugin_action_button(
+		// WordPress 6.5+. Before, the details link offers the install button.
+		function_exists( 'wp_get_plugin_action_button' ) ? wp_get_plugin_action_button(
 			$name,
 			$plugin,
 			is_php_version_compatible( isset( $plugin['requires_php'] ) ? $plugin['requires_php'] : null ),
 			is_wp_version_compatible( isset( $plugin['requires'] ) ? $plugin['requires'] : null )
-		),
+		) : '',
 		shawesome_admin_details_link( $name, $plugin['slug'] ),
 	);
 
