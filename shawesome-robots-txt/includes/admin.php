@@ -573,18 +573,20 @@ function shawesome_robots_txt_status_outdated( $status ) {
 
 /**
  * Items of a status: delivery problems, blocked crawlers, sitemaps and AI
- * training crawlers, each with a type (good, warn, bad, neutral).
+ * training crawlers, each with a type (good, warn, bad, neutral). Warnings
+ * that must not be missed are marked; the start page of the shared admin
+ * shows them next to the problems.
  *
  * @param int        $site_id Site ID.
  * @param array|null $status  Status.
- * @return array<int, array{0: string, 1: string}> Type and escaped text.
+ * @return array<int, array{0: string, 1: string, 2?: bool}> Type, escaped text and whether the warning is important.
  */
 function shawesome_robots_txt_status_items( $site_id, $status ) {
 	$settings = shawesome_robots_txt_get_settings();
 	$items    = array();
 
 	if ( shawesome_robots_txt_has_physical() ) {
-		$items[] = array( 'warn', esc_html__( 'Physical robots.txt in the web root is delivered', 'shawesome-robots-txt' ) );
+		$items[] = array( 'warn', esc_html__( 'Physical robots.txt in the web root is delivered', 'shawesome-robots-txt' ), true );
 	}
 	if ( $settings['respect_public'] && ! shawesome_robots_txt_is_public( $site_id ) ) {
 		$items[] = array( 'warn', esc_html__( 'Hidden from search engines', 'shawesome-robots-txt' ) );
@@ -610,7 +612,7 @@ function shawesome_robots_txt_status_items( $site_id, $status ) {
 		}
 
 		if ( $status['all_blocked'] && ( 'block' === shawesome_robots_txt_mode( $site_id ) || shawesome_robots_txt_hidden_blocked( $site_id ) ) ) {
-			$items[] = array( 'warn', esc_html__( 'All crawlers blocked ("Blocking")', 'shawesome-robots-txt' ) );
+			$items[] = array( 'warn', esc_html__( 'All crawlers blocked ("Blocking")', 'shawesome-robots-txt' ), true );
 		} elseif ( $status['all_blocked'] ) {
 			$items[] = array( 'bad', esc_html__( 'All crawlers blocked', 'shawesome-robots-txt' ) );
 		} elseif ( ! empty( $status['google_blocked'] ) ) {
@@ -714,6 +716,123 @@ function shawesome_robots_txt_status_level( $items ) {
 
 	return in_array( 'warn', $types, true ) ? 'warn' : 'ok';
 }
+
+/**
+ * Facts and warnings for the card of this plugin on the start page of the
+ * shared admin: on a single site those of the site, in the network admin a
+ * summary of all sites. Uses the stored status only, no requests. Nothing in
+ * the admin of a site in a network, where the plugin has no page.
+ *
+ * @param array<string, array> $cards Plugin file => facts and warnings.
+ * @return array<string, array>
+ */
+function shawesome_robots_txt_admin_status( $cards ) {
+	if ( is_multisite() && ! is_network_admin() ) {
+		return $cards;
+	}
+
+	$link     = array( is_multisite() ? __( 'Show sites', 'shawesome-robots-txt' ) : __( 'Open editor', 'shawesome-robots-txt' ), shawesome_robots_txt_page_url() );
+	$sites    = is_multisite() ? get_sites(
+		array(
+			'number'  => 0,
+			'deleted' => 0,
+			'fields'  => 'ids',
+		)
+	) : array( get_current_blog_id() );
+	$facts    = array();
+	$warnings = array();
+	$oldest   = null;
+	$checked  = true;
+	$own      = 0;
+	$files    = 0;
+	$problems = 0;
+	$notes    = array();
+
+	foreach ( $sites as $site_id ) {
+		$site_id = (int) $site_id;
+		if ( ! shawesome_robots_txt_serves_own( $site_id ) ) {
+			continue;
+		}
+
+		$status = shawesome_robots_txt_get_status( $site_id );
+		$items  = shawesome_robots_txt_status_items( $site_id, $status );
+		++$own;
+		$files    += 'file' === shawesome_robots_txt_resolve( $site_id )['source'] ? 1 : 0;
+		$problems += 'error' === shawesome_robots_txt_status_level( $items ) ? 1 : 0;
+		$checked   = $checked && null !== $status;
+		$oldest    = $status && ( null === $oldest || $status['time'] < $oldest ) ? $status['time'] : $oldest;
+
+		foreach ( $items as $item ) {
+			if ( 'bad' === $item[0] || ! empty( $item[2] ) ) {
+				$notes[ $item[1] ] = $item;
+			}
+		}
+	}
+
+	/* translators: %s: time since the check, e.g. "2 hours" */
+	$last_check = $checked && null !== $oldest ? sprintf( __( '%s ago', 'shawesome-robots-txt' ), human_time_diff( $oldest ) ) : __( 'Not checked yet', 'shawesome-robots-txt' );
+
+	if ( is_multisite() ) {
+		$settings = shawesome_robots_txt_get_settings();
+		/* translators: 1: number of sites, 2: number of sites with their own robots.txt */
+		$facts[] = array( __( 'Sites', 'shawesome-robots-txt' ), sprintf( __( '%1$d (%2$d with their own robots.txt)', 'shawesome-robots-txt' ), count( $sites ), $own ) );
+		$facts[] = array( __( 'Default mode', 'shawesome-robots-txt' ), shawesome_robots_txt_mode_label( $settings['mode'] ) );
+		if ( $files ) {
+			$facts[] = array( __( 'Override files', 'shawesome-robots-txt' ), number_format_i18n( $files ) );
+		}
+		$facts[] = array( __( 'Last check', 'shawesome-robots-txt' ), $last_check );
+
+		if ( $problems ) {
+			/* translators: %d: number of sites */
+			$warnings[] = array( sprintf( _n( '%d site has problems.', '%d sites have problems.', $problems, 'shawesome-robots-txt' ), $problems ), $link[0], $link[1] );
+		}
+		// The physical robots.txt applies to all sites of the network.
+		if ( shawesome_robots_txt_has_physical() ) {
+			$warnings[] = array( __( 'Physical robots.txt in the web root is delivered', 'shawesome-robots-txt' ), $link[0], $link[1] );
+		}
+	} elseif ( $own ) {
+		$site_id = get_current_blog_id();
+		$status  = shawesome_robots_txt_get_status( $site_id );
+		$sources = array(
+			'file' => __( 'Override file', 'shawesome-robots-txt' ),
+			'db'   => __( 'Your rules', 'shawesome-robots-txt' ),
+			''     => __( 'WordPress default', 'shawesome-robots-txt' ),
+		);
+		$source  = shawesome_robots_txt_has_physical() ? __( 'Physical robots.txt', 'shawesome-robots-txt' ) : $sources[ (string) shawesome_robots_txt_resolve( $site_id )['source'] ];
+		$facts[] = array( __( 'Mode', 'shawesome-robots-txt' ), shawesome_robots_txt_mode_label( shawesome_robots_txt_mode( $site_id ) ) );
+		$facts[] = array( __( 'Source', 'shawesome-robots-txt' ), $source );
+		if ( $status && isset( $status['ai_total'] ) ) {
+			if ( $status['ai_blocked'] === $status['ai_total'] ) {
+				$ai = __( 'Blocked', 'shawesome-robots-txt' );
+			} elseif ( $status['ai_blocked'] ) {
+				/* translators: 1: number of blocked AI training crawlers, 2: number of known AI training crawlers */
+				$ai = sprintf( __( 'Partly blocked (%1$d of %2$d)', 'shawesome-robots-txt' ), $status['ai_blocked'], $status['ai_total'] );
+			} else {
+				$ai = __( 'Not blocked', 'shawesome-robots-txt' );
+			}
+			$facts[] = array( __( 'AI training', 'shawesome-robots-txt' ), $ai );
+		}
+		$facts[] = array( __( 'Last check', 'shawesome-robots-txt' ), $last_check );
+
+		foreach ( $notes as $note ) {
+			// The items are escaped HTML; the start page escapes plain text itself.
+			$warnings[] = array( html_entity_decode( $note[1], ENT_QUOTES, 'UTF-8' ), $link[0], $link[1] );
+		}
+	}
+
+	// One link is enough: keep it on the last warning only.
+	foreach ( array_slice( array_keys( $warnings ), 0, -1 ) as $key ) {
+		$warnings[ $key ] = array( $warnings[ $key ][0] );
+	}
+
+	$cards[ plugin_basename( dirname( __DIR__ ) . '/shawesome-robots-txt.php' ) ] = array(
+		'facts'    => $facts,
+		'warnings' => $warnings,
+	);
+
+	return $cards;
+}
+add_filter( 'shawesome_admin_status', 'shawesome_robots_txt_admin_status' );
 
 /**
  * HTML of a status, as lines (overview) or as badges (editor), followed by
@@ -2337,7 +2456,7 @@ function shawesome_robots_txt_render_faq() {
 				array(
 					'id' => 'old-content',
 					'q'  => __( 'I changed the content in the editor, but the old one is still delivered.', 'shawesome-robots-txt' ),
-					'a'  => __( 'A file in the override directory takes precedence over your rules – delete it, copy it into your rules first, or switch on "Ignore the override file" in the editor. Otherwise it is almost always a cache: purge your page cache plugin, your CDN and the server cache, then reload /robots.txt in a private window.', 'shawesome-robots-txt' ),
+					'a'  => __( 'A file in the override directory takes precedence over your rules – remove it with "Remove override file" in the editor (copy it into your rules first to keep its content), or switch on "Ignore the override file" in the editor. Otherwise it is almost always a cache: purge your page cache plugin, your CDN and the server cache, then reload /robots.txt in a private window.', 'shawesome-robots-txt' ),
 				),
 			),
 		),
