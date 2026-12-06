@@ -1,63 +1,283 @@
 /* The start page of the shawesome menu. */
 
-.shawesome-admin-cards {
+.shawesome-admin {
+	max-width: 1200px;
+}
+
+/* Tiles with the number of plugins, which filter the cards. */
+.shawesome-admin-filters {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+	gap: 10px;
+	margin: 16px 0;
+}
+
+.shawesome-admin-filter {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
-	max-width: 1100px;
+	gap: 2px;
+	padding: 10px 14px;
+	color: #1d2327;
+	text-decoration: none;
+	background: #fff;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+}
+
+.shawesome-admin-filter:hover {
+	color: #1d2327;
+	border-color: #2271b1;
+}
+
+.shawesome-admin-filter[aria-current="page"] {
+	border-color: #2271b1;
+	box-shadow: inset 0 -3px 0 #2271b1;
+}
+
+/* Forced colors drop the shadow and the border colour: mark the current filter with an outline. */
+@media (forced-colors: active) {
+	.shawesome-admin-filter[aria-current="page"] {
+		outline: 2px solid Highlight;
+		outline-offset: -2px;
+	}
+}
+
+.shawesome-admin-filter-count {
+	font-size: 22px;
+	line-height: 1.3;
+	font-variant-numeric: tabular-nums;
+}
+
+.shawesome-admin-filter.has-updates .shawesome-admin-filter-count {
+	color: #996800;
+}
+
+.shawesome-admin-filter-label {
+	font-size: 12px;
+	color: #50575e;
+}
+
+/* Cards of equal height in a grid. */
+.shawesome-admin-cards {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+	gap: 16px;
 }
 
 .shawesome-admin-card {
-	display: grid;
-	grid-template-columns: 48px minmax(0, 1fr) auto;
-	gap: 16px;
-	align-items: start;
-	padding: 16px;
-	background-color: #fff;
-	border: 1px solid rgba(0, 0, 0, 0.1);
-	border-radius: 8px;
+	display: flex;
+	flex-direction: column;
+	background: #fff;
+	border: 1px solid #c3c4c7;
+	border-radius: 4px;
+}
+
+.shawesome-admin-card-body {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	flex: 1;
+	padding: 16px 16px 12px;
+}
+
+.shawesome-admin-card-head {
+	display: flex;
+	gap: 12px;
+	align-items: flex-start;
 }
 
 .shawesome-admin-card-icon {
-	width: 48px;
-	height: 48px;
+	flex: none;
+	width: 44px;
+	height: 44px;
+	border-radius: 10px;
 }
 
-.shawesome-admin-card-text h3 {
+.shawesome-admin-card-text {
+	min-width: 0;
+}
+
+.shawesome-admin-card-title {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+}
+
+.shawesome-admin-card-title h3 {
 	margin: 0;
 	font-size: 15px;
 }
 
 .shawesome-admin-card-text p {
-	margin: 6px 0 0;
-	line-height: 1.5;
+	margin: 4px 0 0;
+	color: #50575e;
+	line-height: 1.45;
+	text-wrap: pretty;
 }
 
 .shawesome-admin-card-text .shawesome-admin-card-subtitle {
-	margin-top: 2px;
+	color: #1d2327;
 	font-weight: 500;
 }
 
-.shawesome-admin-card-text .shawesome-admin-card-meta {
+/* Rating and active installations from the plugin directory. */
+.shawesome-admin-directory {
+	display: flex;
+	margin-top: 6px;
+	flex-wrap: wrap;
+	gap: 4px 14px;
+	align-items: center;
 	font-size: 12px;
 	color: #646970;
 }
 
-.shawesome-admin-card-actions {
+.shawesome-admin-rating {
+	display: inline-flex;
+	gap: 4px;
+	align-items: center;
+	color: #646970;
+	text-decoration: none;
+}
+
+.shawesome-admin-rating .star-rating .star {
+	width: 16px;
+	height: 16px;
+	font-size: 16px;
+}
+
+/* State: green for active, grey for installed, blue for recommended. */
+.shawesome-admin-pill {
+	display: inline-flex;
+	gap: 5px;
+	align-items: center;
+	padding: 1px 8px;
+	font-size: 11px;
+	font-weight: 600;
+	color: #50575e;
+	background: #f0f0f1;
+	border-radius: 10px;
+}
+
+.shawesome-admin-pill::before {
+	width: 6px;
+	height: 6px;
+	content: "";
+	background: #8c8f94;
+	border-radius: 50%;
+}
+
+.is-active .shawesome-admin-card-title .shawesome-admin-pill {
+	color: #00450c;
+	background: #edfaef;
+}
+
+.is-active .shawesome-admin-card-title .shawesome-admin-pill::before {
+	background: #00a32a;
+}
+
+.is-recommended .shawesome-admin-card-title .shawesome-admin-pill {
+	color: #135e96;
+	background: #f0f6fc;
+}
+
+.is-recommended .shawesome-admin-card-title .shawesome-admin-pill::before {
+	background: #2271b1;
+}
+
+.shawesome-admin-facts {
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
-	align-items: stretch;
-	text-align: center;
+	margin: 0;
+	padding: 10px 12px;
+	font-size: 12px;
+	background: #f6f7f7;
+	border-radius: 3px;
 }
 
-@media screen and (max-width: 600px) {
-	.shawesome-admin-card {
-		grid-template-columns: 48px minmax(0, 1fr);
-	}
+.shawesome-admin-facts div {
+	display: flex;
+	gap: 12px;
+	justify-content: space-between;
+}
 
-	.shawesome-admin-card-actions {
-		grid-column: 2;
-		align-items: flex-start;
-	}
+.shawesome-admin-facts dt {
+	color: #50575e;
+}
+
+.shawesome-admin-facts dd {
+	margin: 0;
+	font-weight: 500;
+	text-align: right;
+}
+
+.shawesome-admin-warning {
+	margin: 0;
+	padding: 8px 10px;
+	font-size: 12px;
+	color: #614200;
+	background: #fcf9e8;
+	border-radius: 3px;
+	text-wrap: pretty;
+}
+
+.shawesome-admin-warning a {
+	color: #614200;
+}
+
+.shawesome-admin-update {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	margin: 0;
+	font-size: 12px;
+}
+
+.shawesome-admin-update .shawesome-admin-pill {
+	color: #614200;
+	background: #fcf9e8;
+}
+
+.shawesome-admin-update .shawesome-admin-pill::before {
+	background: #dba617;
+}
+
+/* One main action, the rest as links, the version on the right. */
+.shawesome-admin-card-foot {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	align-items: center;
+	padding: 10px 16px;
+	border-top: 1px solid #f0f0f1;
+}
+
+.shawesome-admin-card-foot > a:not(.button) {
+	font-size: 12px;
+}
+
+.shawesome-admin-card-version {
+	margin-left: auto;
+	font-size: 12px;
+	color: #646970;
+	font-variant-numeric: tabular-nums;
+}
+
+.shawesome-admin-empty {
+	padding: 28px;
+	color: #646970;
+	text-align: center;
+	background: #fff;
+	border: 1px solid #c3c4c7;
+}
+
+/* Links to shawesome.de and the profile on WordPress.org below the cards. */
+.shawesome-admin-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 16px;
+	margin: 24px 0 0;
+	font-size: 12px;
 }

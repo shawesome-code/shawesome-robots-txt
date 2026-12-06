@@ -2,13 +2,13 @@
 
 Shared admin code of the shawesome WordPress plugins: the **shawesome** menu in the network admin and the admin of each site, with a start page. Plugins bundle a copy of this repository, so the menu comes with each of them and appears only once.
 
-The start page shows:
+The start page shows the plugins with the author `shawesome` as cards, active ones first:
 
-- **Active** – the active plugins with the author `shawesome`, with name, description, version and a link to their settings page
-- **Installed** – the inactive plugins with the author `shawesome`, with an activate button; in a network, only in the network admin
+- **Active** – with a link to their settings page
+- **Installed** – the inactive ones, with an activate button; in a network, only in the network admin
 - **Recommended** – the other plugins of the author `shawesome` in the WordPress plugin directory, with an install button; only for users who can install plugins and, in a network, only in the network admin; refreshed once a day, and the last result stays if the directory cannot be reached
 
-Active and installed plugins with a new version get an update button. Updates and activation run on the WordPress plugins screen.
+Tiles at the top count the plugins per state and filter the cards. Each card shows the icon from the plugin directory, the state, the version and one main action; plugins listed in the directory also get a link to their details and, once they have them, their rating (linked to the reviews) and active installations (from 10). Below the cards are links to shawesome.de and the shawesome profile on WordPress.org. Plugins with a new version are marked and link to the WordPress plugins screen, where updates and activation run.
 
 On the plugins screen, each shawesome plugin listed in the plugin directory gets links to its WordPress.org page and its reviews.
 
@@ -42,6 +42,22 @@ function my_plugin_admin_pages( $pages ) {
 }
 add_filter( 'shawesome_admin_pages', 'my_plugin_admin_pages' );
 ```
+
+Optionally, show facts and warnings on the card of an active plugin. Keep it cheap, the filter runs on every visit of the start page:
+
+```php
+function my_plugin_admin_status( $status ) {
+	$status['my-plugin/my-plugin.php'] = array(
+		'facts'    => array( array( __( 'Mode', 'my-plugin' ), __( 'Strict', 'my-plugin' ) ) ),
+		'warnings' => array( array( __( 'Not configured yet.', 'my-plugin' ), __( 'Set up', 'my-plugin' ), admin_url( 'admin.php?page=my-plugin' ) ) ),
+	);
+
+	return $status;
+}
+add_filter( 'shawesome_admin_status', 'my_plugin_admin_status' );
+```
+
+All values are plain text; the start page escapes them.
 
 ## Update a plugin
 

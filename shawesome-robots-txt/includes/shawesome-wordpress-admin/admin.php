@@ -160,23 +160,18 @@ function shawesome_admin_plugins() {
 }
 
 /**
- * Plugins by shawesome in the WordPress plugin directory, except for the given
- * ones. The last result is kept if the directory cannot be reached. Empty for
- * users who cannot install plugins, and in the admin of a site in a network,
- * where plugins cannot be installed.
+ * Plugins by shawesome in the WordPress plugin directory, keyed by slug. Asked
+ * once a day where plugins can be installed (users who can install plugins,
+ * not in the admin of a site in a network); elsewhere the last result is used
+ * for the icons. The last result is kept if the directory cannot be reached.
  *
- * @param string[] $exclude Plugin slugs.
- * @return array[] Plugin data of the directory.
+ * @return array<string, array> Slug => plugin data of the directory.
  */
-function shawesome_admin_recommended_plugins( $exclude ) {
-	if ( ! current_user_can( 'install_plugins' ) || ( is_multisite() && ! is_network_admin() ) ) {
-		return array();
-	}
-
+function shawesome_admin_directory() {
 	$key = 'shawesome_admin_recommended_' . get_user_locale();
 
 	// The transient only says when to ask again, the option holds the result.
-	if ( false === get_site_transient( $key ) ) {
+	if ( shawesome_admin_can_install() && false === get_site_transient( $key ) ) {
 		$response = plugins_api(
 			'query_plugins',
 			array(
@@ -185,7 +180,8 @@ function shawesome_admin_recommended_plugins( $exclude ) {
 				'fields'   => array( 'icons' => true ),
 			)
 		);
-		$failed   = is_wp_error( $response );
+		// Anything but an object with a plugin list counts as failed, so the last result stays.
+		$failed = ! is_object( $response ) || ! isset( $response->plugins );
 
 		if ( ! $failed ) {
 			update_site_option( $key, (array) $response->plugins );
@@ -194,114 +190,227 @@ function shawesome_admin_recommended_plugins( $exclude ) {
 		set_site_transient( $key, 1, $failed ? HOUR_IN_SECONDS : DAY_IN_SECONDS );
 	}
 
-	$recommended = array();
+	$directory = array();
 	foreach ( (array) get_site_option( $key, array() ) as $plugin ) {
-		$plugin = (array) $plugin;
+		$plugin                       = (array) $plugin;
+		$directory[ $plugin['slug'] ] = $plugin;
+	}
 
-		if ( ! in_array( $plugin['slug'], $exclude, true ) ) {
-			$recommended[] = $plugin;
+	return $directory;
+}
+
+/**
+ * Whether the current user can install plugins here: not in the admin of a
+ * site in a network, where plugins are managed in the network admin.
+ *
+ * @return bool
+ */
+function shawesome_admin_can_install() {
+	return current_user_can( 'install_plugins' ) && ! ( is_multisite() && ! is_network_admin() );
+}
+
+/**
+ * Icon of a plugin: the one of the plugin directory, the shawesome mark
+ * otherwise.
+ *
+ * @param array|null $plugin Plugin data of the directory, null if not listed.
+ * @return string Icon URL or data URI.
+ */
+function shawesome_admin_plugin_icon( $plugin ) {
+	foreach ( array( 'svg', '2x', '1x' ) as $size ) {
+		if ( ! empty( $plugin['icons'][ $size ] ) ) {
+			return $plugin['icons'][ $size ];
 		}
 	}
 
-	return $recommended;
+	return shawesome_admin_icon( '#1f2328', '#1f2328' );
+}
+
+/**
+ * Link that opens the details of a plugin of the directory in a modal.
+ *
+ * @param string $name Plugin name, plain text.
+ * @param string $slug Plugin slug.
+ * @return string Escaped HTML.
+ */
+function shawesome_admin_details_link( $name, $slug ) {
+	return sprintf(
+		'<a href="%s" class="thickbox open-plugin-details-modal" aria-label="%s" data-title="%s">%s</a>',
+		esc_url( self_admin_url( 'plugin-install.php?tab=plugin-information&plugin=' . $slug . '&TB_iframe=true&width=600&height=550' ) ),
+		/* translators: %s: Plugin name and version. */
+		esc_attr( sprintf( __( 'More information about %s' ), $name ) ),
+		esc_attr( $name ),
+		esc_html__( 'More Details' )
+	);
+}
+
+/**
+ * Rating (linked to the reviews) and active installations of a plugin of the
+ * directory, with the texts of WordPress' plugin installer. Left out below a
+ * first rating and below 10 installations.
+ *
+ * @param array|null $plugin Plugin data of the directory, null if not listed.
+ * @return string Escaped HTML, '' if there is nothing to show.
+ */
+function shawesome_admin_directory_line( $plugin ) {
+	$parts = array();
+
+	if ( ! empty( $plugin['num_ratings'] ) ) {
+		$parts[] = sprintf(
+			'<a href="%s" target="_blank" class="shawesome-admin-rating">%s<span aria-hidden="true">(%s)</span></a>',
+			esc_url( __( 'https://wordpress.org/plugins/' ) . $plugin['slug'] . '/#reviews' ),
+			wp_star_rating(
+				array(
+					'rating' => $plugin['rating'],
+					'type'   => 'percent',
+					'number' => $plugin['num_ratings'],
+					'echo'   => false,
+				)
+			),
+			esc_html( number_format_i18n( $plugin['num_ratings'] ) )
+		);
+	}
+
+	if ( ! empty( $plugin['active_installs'] ) ) {
+		if ( $plugin['active_installs'] >= 1000000 ) {
+			$millions = floor( $plugin['active_installs'] / 1000000 );
+			/* translators: %s: Number of millions. */
+			$installs = sprintf( _nx( '%s+ Million', '%s+ Million', (int) $millions, 'Active plugin installations' ), number_format_i18n( $millions ) );
+		} else {
+			$installs = number_format_i18n( $plugin['active_installs'] ) . '+';
+		}
+		/* translators: %s: Number of installations. */
+		$parts[] = '<span>' . esc_html( sprintf( __( '%s Active Installations' ), $installs ) ) . '</span>';
+	}
+
+	return $parts ? '<div class="shawesome-admin-directory">' . implode( '', $parts ) . '</div>' : '';
 }
 
 /**
  * Render a plugin card. A name of the form "shawesome Name – Subtitle" is shown
  * as the title "Name" with the subtitle below it.
  *
- * @param string   $name        Name, plain text.
- * @param string   $icon        Icon URL or data URI.
- * @param string   $description Description, plain text.
- * @param string[] $actions     Action links and buttons, escaped.
- * @param string   $meta        Line below the description, plain text.
+ * @param array $card {
+ *     Card data, plain text unless noted.
+ *
+ *     @type string   $name        Name.
+ *     @type string   $icon        Icon URL or data URI.
+ *     @type string   $description Description.
+ *     @type string   $state       'active', 'installed' or 'recommended'.
+ *     @type string   $label       Label of the state.
+ *     @type string   $version     Version line.
+ *     @type bool     $update      Whether a new version is available.
+ *     @type string   $directory   Rating and installations, escaped HTML.
+ *     @type array    $status      Facts and warnings (see shawesome_admin_status()).
+ *     @type string[] $actions     Main action first, then links; escaped HTML.
+ * }
  */
-function shawesome_admin_render_card( $name, $icon, $description, $actions, $meta = '' ) {
-	$parts = explode( ' – ', preg_replace( '/^shawesome /i', '', $name ), 2 );
+function shawesome_admin_render_card( $card ) {
+	$parts  = explode( ' – ', preg_replace( '/^shawesome /i', '', $card['name'] ), 2 );
+	$facts  = isset( $card['status']['facts'] ) ? (array) $card['status']['facts'] : array();
+	$alerts = isset( $card['status']['warnings'] ) ? (array) $card['status']['warnings'] : array();
 	?>
-	<div class="shawesome-admin-card">
-		<img src="<?php echo esc_attr( $icon ); ?>" class="shawesome-admin-card-icon" alt="">
-		<div class="shawesome-admin-card-text">
-			<h3><?php echo esc_html( $parts[0] ); ?></h3>
-			<?php if ( isset( $parts[1] ) ) : ?>
-				<p class="shawesome-admin-card-subtitle"><?php echo esc_html( $parts[1] ); ?></p>
+	<article class="shawesome-admin-card is-<?php echo esc_attr( $card['state'] ); ?>" aria-label="<?php echo esc_attr( $parts[0] ); ?>">
+		<div class="shawesome-admin-card-body">
+			<div class="shawesome-admin-card-head">
+				<img src="<?php echo esc_url( $card['icon'], array( 'http', 'https', 'data' ) ); ?>" class="shawesome-admin-card-icon" alt="">
+				<div class="shawesome-admin-card-text">
+					<div class="shawesome-admin-card-title">
+						<h3><?php echo esc_html( $parts[0] ); ?></h3>
+						<span class="shawesome-admin-pill"><?php echo esc_html( $card['label'] ); ?></span>
+					</div>
+					<?php if ( isset( $parts[1] ) ) : ?>
+						<p class="shawesome-admin-card-subtitle"><?php echo esc_html( $parts[1] ); ?></p>
+					<?php endif; ?>
+					<p><?php echo esc_html( $card['description'] ); ?></p>
+					<?php echo $card['directory']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in shawesome_admin_directory_line(). ?>
+				</div>
+			</div>
+			<?php if ( $facts ) : ?>
+				<dl class="shawesome-admin-facts">
+					<?php foreach ( $facts as $fact ) : ?>
+						<div><dt><?php echo esc_html( $fact[0] ); ?></dt><dd><?php echo esc_html( $fact[1] ); ?></dd></div>
+					<?php endforeach; ?>
+				</dl>
 			<?php endif; ?>
-			<p><?php echo esc_html( $description ); ?></p>
-			<?php if ( '' !== $meta ) : ?>
-				<p class="shawesome-admin-card-meta"><?php echo esc_html( $meta ); ?></p>
+			<?php foreach ( $alerts as $alert ) : ?>
+				<p class="shawesome-admin-warning">
+					<?php echo esc_html( $alert[0] ); ?>
+					<?php if ( ! empty( $alert[1] ) && ! empty( $alert[2] ) ) : ?>
+						<a href="<?php echo esc_url( $alert[2] ); ?>"><?php echo esc_html( $alert[1] ); ?></a>
+					<?php endif; ?>
+				</p>
+			<?php endforeach; ?>
+			<?php if ( $card['update'] ) : ?>
+				<p class="shawesome-admin-update">
+					<span class="shawesome-admin-pill"><?php esc_html_e( 'Update Available' ); ?></span>
+					<a href="<?php echo esc_url( self_admin_url( 'plugins.php?plugin_status=upgrade' ) ); ?>"><?php echo esc_html_x( 'Update Now', 'plugin' ); ?></a>
+				</p>
 			<?php endif; ?>
 		</div>
-		<?php if ( $actions ) : ?>
-			<div class="shawesome-admin-card-actions">
-				<?php echo implode( '', $actions ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped by the callers. ?>
-			</div>
-		<?php endif; ?>
-	</div>
+		<div class="shawesome-admin-card-foot">
+			<?php echo implode( '', $card['actions'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped by the callers. ?>
+			<span class="shawesome-admin-card-version"><?php echo esc_html( $card['version'] ); ?></span>
+		</div>
+	</article>
 	<?php
 }
 
 /**
- * Render the card of an installed plugin. Updates and activation are left to
- * WordPress' plugins screen.
+ * Card of an installed plugin: "Settings" for an active plugin with a page,
+ * "Activate" for an inactive one. Updates and activation run on WordPress'
+ * plugins screen.
  *
- * @param string $file   Plugin file.
- * @param array  $plugin Plugin data.
+ * @param string     $file      Plugin file.
+ * @param array      $plugin    Plugin data.
+ * @param array|null $directory Plugin data of the directory, null if not listed.
+ * @param array      $status    Facts and warnings of the plugin.
+ * @return array Card data for shawesome_admin_render_card().
  */
-function shawesome_admin_render_installed_card( $file, $plugin ) {
+function shawesome_admin_installed_card( $file, $plugin, $directory, $status ) {
 	$actions = array();
-
-	if ( $plugin['Update'] ) {
-		$actions[] = sprintf(
-			'<a class="button button-primary button-compact" href="%s">%s</a>',
-			esc_url( self_admin_url( 'plugins.php?plugin_status=upgrade' ) ),
-			esc_html_x( 'Update Now', 'plugin' )
-		);
-	}
 
 	if ( ! $plugin['Active'] && current_user_can( 'activate_plugin', $file ) ) {
 		$actions[] = sprintf(
-			'<a class="button button-primary button-compact" href="%s">%s</a>',
+			'<a class="button button-primary" href="%s">%s</a>',
 			esc_url( wp_nonce_url( self_admin_url( 'plugins.php?action=activate&plugin=' . rawurlencode( $file ) ), 'activate-plugin_' . $file ) ),
 			is_network_admin() ? esc_html_x( 'Network Activate', 'plugin' ) : esc_html_x( 'Activate', 'plugin' )
 		);
-	}
-
-	if ( '' !== $plugin['Page'] ) {
+	} elseif ( '' !== $plugin['Page'] ) {
 		$actions[] = sprintf(
-			'<a class="button button-compact" href="%s">%s</a>',
+			'<a class="button button-primary" href="%s">%s</a>',
 			esc_url( self_admin_url( 'admin.php?page=' . $plugin['Page'] ) ),
 			esc_html__( 'Settings' )
 		);
 	}
 
-	shawesome_admin_render_card(
-		$plugin['Name'],
-		shawesome_admin_icon( '#1f2328', '#0366d6' ),
-		$plugin['Description'],
-		$actions,
+	if ( $directory ) {
+		$actions[] = shawesome_admin_details_link( $plugin['Name'], $directory['slug'] );
+	}
+
+	return array(
+		'name'        => $plugin['Name'],
+		'icon'        => shawesome_admin_plugin_icon( $directory ),
+		'directory'   => shawesome_admin_directory_line( $directory ),
+		'description' => $plugin['Description'],
+		'state'       => $plugin['Active'] ? 'active' : 'installed',
+		'label'       => shawesome_admin_filters()[ $plugin['Active'] ? 'active' : 'installed' ],
 		/* translators: %s: Plugin version number. */
-		sprintf( __( 'Version %s' ), $plugin['Version'] )
+		'version'     => sprintf( __( 'Version %s' ), $plugin['Version'] ),
+		'update'      => $plugin['Update'],
+		'status'      => $plugin['Active'] && isset( $status[ $file ] ) ? (array) $status[ $file ] : array(),
+		'actions'     => $actions,
 	);
 }
 
 /**
- * Render the card of a recommended plugin.
+ * Card of a plugin of the directory that is not installed.
  *
  * @param array $plugin Plugin data of the directory.
+ * @return array Card data for shawesome_admin_render_card().
  */
-function shawesome_admin_render_recommended_card( $plugin ) {
-	$name    = html_entity_decode( wp_strip_all_tags( $plugin['name'] ), ENT_QUOTES, 'UTF-8' );
-	$details = self_admin_url( 'plugin-install.php?tab=plugin-information&plugin=' . $plugin['slug'] . '&TB_iframe=true&width=600&height=550' );
-
-	if ( ! empty( $plugin['icons']['svg'] ) ) {
-		$icon = $plugin['icons']['svg'];
-	} elseif ( ! empty( $plugin['icons']['2x'] ) ) {
-		$icon = $plugin['icons']['2x'];
-	} elseif ( ! empty( $plugin['icons']['1x'] ) ) {
-		$icon = $plugin['icons']['1x'];
-	} else {
-		$icon = isset( $plugin['icons']['default'] ) ? $plugin['icons']['default'] : '';
-	}
+function shawesome_admin_recommended_card( $plugin ) {
+	$name = html_entity_decode( wp_strip_all_tags( $plugin['name'] ), ENT_QUOTES, 'UTF-8' );
 
 	$actions = array(
 		wp_get_plugin_action_button(
@@ -310,72 +419,133 @@ function shawesome_admin_render_recommended_card( $plugin ) {
 			is_php_version_compatible( isset( $plugin['requires_php'] ) ? $plugin['requires_php'] : null ),
 			is_wp_version_compatible( isset( $plugin['requires'] ) ? $plugin['requires'] : null )
 		),
-		sprintf(
-			'<a href="%s" class="thickbox open-plugin-details-modal" aria-label="%s" data-title="%s">%s</a>',
-			esc_url( $details ),
-			/* translators: %s: Plugin name and version. */
-			esc_attr( sprintf( __( 'More information about %s' ), $name ) ),
-			esc_attr( $name ),
-			esc_html__( 'More Details' )
-		),
+		shawesome_admin_details_link( $name, $plugin['slug'] ),
 	);
 
-	shawesome_admin_render_card(
-		$name,
-		esc_url( $icon ),
-		wp_strip_all_tags( $plugin['short_description'] ),
-		array_filter( $actions )
+	return array(
+		'name'        => $name,
+		'icon'        => shawesome_admin_plugin_icon( $plugin ),
+		'directory'   => shawesome_admin_directory_line( $plugin ),
+		'description' => wp_strip_all_tags( $plugin['short_description'] ),
+		'state'       => 'recommended',
+		'label'       => shawesome_admin_filters()['recommended'],
+		/* translators: %s: Plugin version number. */
+		'version'     => isset( $plugin['version'] ) ? sprintf( __( 'Version %s' ), $plugin['version'] ) : '',
+		'update'      => false,
+		'status'      => array(),
+		'actions'     => array_filter( $actions ),
 	);
 }
 
 /**
- * Render the start page.
+ * Filters of the start page, in the order of the cards.
+ *
+ * @return array<string, string> Key => label (texts of WordPress itself).
+ */
+function shawesome_admin_filters() {
+	return array(
+		'all'         => __( 'All' ),
+		'active'      => is_network_admin() ? __( 'Network Active' ) : _x( 'Active', 'plugin' ),
+		'installed'   => _x( 'Installed', 'plugin' ),
+		'recommended' => _x( 'Recommended', 'Plugin Installer' ),
+		'update'      => __( 'Update Available' ),
+	);
+}
+
+/**
+ * Facts and warnings of the active plugins, from the plugins themselves.
+ *
+ * @return array<string, array> Plugin file => array( 'facts' => array( array( label, value ) ),
+ *                              'warnings' => array( array( text, link label, URL ) ) ), all plain text.
+ */
+function shawesome_admin_status() {
+	/**
+	 * Filter the facts and warnings shown on the cards of the active plugins.
+	 * Keep it cheap: it runs on every visit of the start page.
+	 *
+	 * @param array<string, array> $status Plugin file => array( 'facts' => array( array( label, value ) ),
+	 *                                     'warnings' => array( array( text, link label, URL ) ) ).
+	 */
+	return (array) apply_filters( 'shawesome_admin_status', array() );
+}
+
+/**
+ * Render the start page: tiles with the number of plugins per filter, which
+ * filter the cards (?filter=), and the cards, active ones first.
  */
 function shawesome_admin_render_page() {
 	if ( ! current_user_can( shawesome_admin_capability() ) ) {
 		return;
 	}
 
-	$plugins     = shawesome_admin_plugins();
-	$active      = wp_list_filter( $plugins, array( 'Active' => true ) );
-	$installed   = wp_list_filter( $plugins, array( 'Active' => false ) );
-	$recommended = shawesome_admin_recommended_plugins( array_map( 'dirname', array_keys( $plugins ) ) );
+	$filters   = shawesome_admin_filters();
+	$plugins   = shawesome_admin_plugins();
+	$directory = shawesome_admin_directory();
+	$status    = shawesome_admin_status();
+	$cards     = array();
+
+	foreach ( wp_list_sort( $plugins, 'Active', 'DESC', true ) as $file => $plugin ) {
+		$slug    = dirname( $file );
+		$cards[] = shawesome_admin_installed_card( $file, $plugin, isset( $directory[ $slug ] ) ? $directory[ $slug ] : null, $status );
+		unset( $directory[ $slug ] );
+	}
+	if ( shawesome_admin_can_install() ) {
+		foreach ( $directory as $plugin ) {
+			$cards[] = shawesome_admin_recommended_card( $plugin );
+		}
+	}
+
+	$counts = array(
+		'all'    => count( $cards ),
+		'update' => count( wp_list_filter( $cards, array( 'update' => true ) ) ),
+	);
+	foreach ( array( 'active', 'installed', 'recommended' ) as $state ) {
+		$counts[ $state ] = count( wp_list_filter( $cards, array( 'state' => $state ) ) );
+	}
+
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only.
+	$filter = isset( $_GET['filter'] ) ? sanitize_key( wp_unslash( $_GET['filter'] ) ) : 'all';
+	if ( ! isset( $filters[ $filter ] ) ) {
+		$filter = 'all';
+	}
+	if ( 'update' === $filter ) {
+		$cards = wp_list_filter( $cards, array( 'update' => true ) );
+	} elseif ( 'all' !== $filter ) {
+		$cards = wp_list_filter( $cards, array( 'state' => $filter ) );
+	}
+
+	$base = self_admin_url( 'admin.php?page=shawesome' );
 	?>
 	<div class="wrap shawesome-admin">
 		<h1>shawesome</h1>
 
-		<?php if ( $active ) : ?>
-			<h2><?php echo esc_html_x( 'Active', 'plugin' ); ?></h2>
+		<nav class="shawesome-admin-filters" aria-label="<?php esc_attr_e( 'Filter plugins list' ); ?>">
+			<?php foreach ( $filters as $key => $label ) : ?>
+				<?php $current = $key === $filter; ?>
+				<a href="<?php echo esc_url( $current || 'all' === $key ? $base : add_query_arg( 'filter', $key, $base ) ); ?>" class="shawesome-admin-filter<?php echo 'update' === $key && $counts[ $key ] ? ' has-updates' : ''; ?>"<?php echo $current ? ' aria-current="page"' : ''; ?>>
+					<span class="shawesome-admin-filter-count"><?php echo esc_html( number_format_i18n( $counts[ $key ] ) ); ?></span>
+					<span class="shawesome-admin-filter-label"><?php echo esc_html( $label ); ?></span>
+				</a>
+			<?php endforeach; ?>
+		</nav>
+
+		<h2><?php echo esc_html( $filters[ $filter ] ); ?></h2>
+		<?php if ( $cards ) : ?>
 			<div class="shawesome-admin-cards">
 				<?php
-				foreach ( $active as $file => $plugin ) {
-					shawesome_admin_render_installed_card( $file, $plugin );
+				foreach ( $cards as $card ) {
+					shawesome_admin_render_card( $card );
 				}
 				?>
 			</div>
+		<?php else : ?>
+			<p class="shawesome-admin-empty"><?php esc_html_e( 'No plugins found.' ); ?></p>
 		<?php endif; ?>
 
-		<?php if ( $installed ) : ?>
-			<h2><?php echo esc_html_x( 'Installed', 'plugin' ); ?></h2>
-			<div class="shawesome-admin-cards">
-				<?php
-				foreach ( $installed as $file => $plugin ) {
-					shawesome_admin_render_installed_card( $file, $plugin );
-				}
-				?>
-			</div>
-		<?php endif; ?>
-
-		<?php if ( $recommended ) : ?>
-			<h2><?php echo esc_html_x( 'Recommended', 'Plugin Installer' ); ?></h2>
-			<div class="shawesome-admin-cards">
-				<?php
-				foreach ( $recommended as $plugin ) {
-					shawesome_admin_render_recommended_card( $plugin );
-				}
-				?>
-			</div>
-		<?php endif; ?>
+		<p class="shawesome-admin-links">
+			<a href="https://shawesome.de/" target="_blank">shawesome.de</a>
+			<a href="https://profiles.wordpress.org/shawesome/" target="_blank">profiles.wordpress.org/shawesome</a>
+		</p>
 	</div>
 	<?php
 }
