@@ -167,6 +167,7 @@ The settings and the content stored in the database are deleted. Files in `/wp-c
 * Single sites: the live robots.txt can be written to the web root as a physical robots.txt.
 * The plugin page moved into the shared shawesome menu. Its start page shows a card with the mode, the source, AI training, the last check and warnings.
 * A physical robots.txt in the web root is shown as a warning instead of an error.
+* Physical robots.txt: renaming is no longer offered when file changes are disabled (`DISALLOW_FILE_MODS`), and the notice shows the correct file name.
 
 = 1.2.0 =
 * Status: shows when your saved rules are not live, a sitemap is on another host or cannot be reached, CSS or JavaScript is blocked for Google, Googlebot has its own group, the robots.txt has a syntax problem, redirects to another host or is not delivered as text/plain.

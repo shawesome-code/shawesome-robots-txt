@@ -1218,17 +1218,12 @@ function shawesome_robots_txt_has_physical() {
 }
 
 /**
- * Whether WordPress can rename files in the web root without asking for
- * FTP credentials.
+ * Whether WordPress may rename files in the web root.
  *
  * @return bool
  */
 function shawesome_robots_txt_can_rename_physical() {
-	if ( ! function_exists( 'get_filesystem_method' ) ) {
-		require_once ABSPATH . 'wp-admin/includes/file.php';
-	}
-
-	return 'direct' === get_filesystem_method( array(), dirname( shawesome_robots_txt_physical_file() ) );
+	return shawesome_robots_txt_can_write( dirname( shawesome_robots_txt_physical_file() ) );
 }
 
 /**
@@ -1395,7 +1390,7 @@ function shawesome_robots_txt_render_page() {
 	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- display only.
 	$site    = is_multisite() && isset( $_GET['site'] ) ? get_site( absint( $_GET['site'] ) ) : null;
 	$updated = isset( $_GET['updated'] ) ? sanitize_key( wp_unslash( $_GET['updated'] ) ) : '';
-	$renamed = isset( $_GET['renamed'] ) ? sanitize_file_name( wp_unslash( $_GET['renamed'] ) ) : '';
+	$renamed = isset( $_GET['renamed'] ) ? sanitize_text_field( wp_unslash( $_GET['renamed'] ) ) : '';
 	$tab     = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : '';
 	// phpcs:enable
 
