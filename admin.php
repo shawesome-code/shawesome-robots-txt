@@ -71,13 +71,14 @@ add_action( 'admin_menu', 'shawesome_admin_menu', 9 );
  * Remove the menu in a network if no plugin added a page to it: network
  * plugins may have no page in the admin of a site. Outside of a network, every
  * plugin bundling this code is active here and the recommendations are useful.
+ * The page is unregistered as well, so that its address is refused.
  */
 function shawesome_admin_remove_empty_menu() {
-	global $submenu;
+	global $submenu, $_registered_pages;
 
 	if ( is_multisite() && ( empty( $submenu['shawesome'] ) || 1 === count( $submenu['shawesome'] ) ) ) {
 		remove_menu_page( 'shawesome' );
-		unset( $submenu['shawesome'] );
+		unset( $submenu['shawesome'], $_registered_pages[ get_plugin_page_hookname( 'shawesome', '' ) ] );
 	}
 }
 add_action( 'network_admin_menu', 'shawesome_admin_remove_empty_menu', 99 );
