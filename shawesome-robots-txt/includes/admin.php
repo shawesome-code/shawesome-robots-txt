@@ -14,6 +14,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+// The shared "shawesome" menu with its start page (git subtree, never change it here).
+require_once __DIR__ . '/shawesome-wordpress-admin/loader.php';
+
 /**
  * Capability needed to manage the plugin.
  *
@@ -77,30 +80,10 @@ function shawesome_robots_txt_page_url( $args = array() ) {
 }
 
 /**
- * The shawesome mark as a data URI for the menu. WordPress repaints it to
- * match the admin color scheme.
- *
- * @return string
- */
-function shawesome_robots_txt_menu_icon() {
-	$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><g fill="#a7aaad"><rect x="5" y="5" width="17" height="17" rx="4.5"/><rect x="26" y="5" width="17" height="17" rx="4.5"/><rect x="5" y="26" width="17" height="17" rx="4.5"/><rect x="28.5" y="28.5" width="17" height="17" rx="4.5"/></g></svg>';
-
-	return 'data:image/svg+xml;base64,' . base64_encode( $svg ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
-}
-
-/**
- * Add the page to the "shawesome" menu: in the network admin in a network,
- * in the admin otherwise. The menu is created here unless another shawesome
- * plugin already added it (same slug, so all shawesome plugins share it).
+ * Add the page to the shared "shawesome" menu: in the network admin in a
+ * network, in the admin otherwise.
  */
 function shawesome_robots_txt_admin_menu() {
-	global $admin_page_hooks;
-
-	$own_menu = empty( $admin_page_hooks['shawesome'] );
-	if ( $own_menu ) {
-		add_menu_page( 'shawesome', 'shawesome', shawesome_robots_txt_capability(), 'shawesome', '__return_null', shawesome_robots_txt_menu_icon(), is_multisite() ? 30 : 81 );
-	}
-
 	$hook = add_submenu_page(
 		'shawesome',
 		__( 'robots.txt', 'shawesome-robots-txt' ),
@@ -109,11 +92,6 @@ function shawesome_robots_txt_admin_menu() {
 		'shawesome-robots-txt',
 		'shawesome_robots_txt_render_page'
 	);
-
-	// WordPress repeats a new menu as its first entry; the menu has no page of its own.
-	if ( $own_menu ) {
-		remove_submenu_page( 'shawesome', 'shawesome' );
-	}
 
 	add_action( 'load-' . $hook, 'shawesome_robots_txt_load_page' );
 }
@@ -877,27 +855,17 @@ add_filter(
 );
 
 /**
- * Link the WordPress.org page and the reviews in the plugin row. Temporary
- * until the plugin bundles shawesome-wordpress-admin 1.0.3, which adds these
- * links for all shawesome plugins: skipped if another plugin loaded it.
+ * Link the plugin on the start page of the shared admin to its page.
  *
- * @param string[] $meta Row meta links.
- * @param string   $file Plugin file.
- * @param array    $data Plugin data.
- * @return string[]
+ * @param array<string, string> $pages Plugin file => page slug.
+ * @return array<string, string>
  */
-function shawesome_robots_txt_row_meta( $meta, $file, $data ) {
-	if ( empty( $data['slug'] ) || plugin_basename( dirname( __DIR__ ) . '/shawesome-robots-txt.php' ) !== $file || function_exists( 'shawesome_admin_plugin_row_meta' ) ) {
-		return $meta;
-	}
+function shawesome_robots_txt_admin_pages( $pages ) {
+	$pages[ plugin_basename( dirname( __DIR__ ) . '/shawesome-robots-txt.php' ) ] = 'shawesome-robots-txt';
 
-	$url    = 'https://wordpress.org/plugins/' . $data['slug'] . '/';
-	$meta[] = '<a href="' . esc_url( $url ) . '" target="_blank">' . esc_html__( 'WordPress.org Plugin Page &#187;', 'shawesome-robots-txt' ) . '</a>';
-	$meta[] = '<a href="' . esc_url( $url . '#reviews' ) . '" target="_blank">' . esc_html__( 'Reviews', 'shawesome-robots-txt' ) . '</a>';
-
-	return $meta;
+	return $pages;
 }
-add_filter( 'plugin_row_meta', 'shawesome_robots_txt_row_meta', 10, 3 );
+add_filter( 'shawesome_admin_pages', 'shawesome_robots_txt_admin_pages' );
 
 /**
  * Check the capability for an action, die otherwise.
