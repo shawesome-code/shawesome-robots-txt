@@ -485,7 +485,18 @@
 
 	form.addEventListener( 'shrt:live', function ( e ) {
 		live = e.detail;
+		download.disabled = null === live;
 		render();
+	} );
+
+	// Download of the live robots.txt, from the text the status check loaded.
+	var download = form.querySelector( '[data-shrt-download]' );
+	download.addEventListener( 'click', function () {
+		var link = document.createElement( 'a' );
+		link.href = URL.createObjectURL( new Blob( [ live ], { type: 'text/plain' } ) );
+		link.download = 'robots.txt';
+		link.click();
+		URL.revokeObjectURL( link.href );
 	} );
 
 	all( '[data-shrt-view]', form ).forEach( function ( button ) {

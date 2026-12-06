@@ -1189,6 +1189,112 @@ function shawesome_robots_txt_rename_physical() {
 add_action( 'admin_post_shawesome_robots_txt_physical', 'shawesome_robots_txt_rename_physical' );
 
 /**
+ * Whether the plugin may create files in a directory without asking for
+ * FTP credentials.
+ *
+ * @param string $dir Absolute directory path.
+ * @return bool
+ */
+function shawesome_robots_txt_can_write( $dir ) {
+	if ( ! wp_is_file_mod_allowed( 'shawesome_robots_txt_write' ) || ! is_dir( $dir ) || ! wp_is_writable( $dir ) ) {
+		return false;
+	}
+	if ( ! function_exists( 'get_filesystem_method' ) ) {
+		require_once ABSPATH . 'wp-admin/includes/file.php';
+	}
+
+	return 'direct' === get_filesystem_method( array(), $dir );
+}
+
+/**
+ * Override file to write a site's saved rules to. Only offered if the site
+ * has saved rules, no override file exists and the directory is writable.
+ *
+ * @param int $site_id Site ID (ignored on a single site).
+ * @return string Absolute file path, '' if not offered.
+ */
+function shawesome_robots_txt_override_target( $site_id ) {
+	$files = shawesome_robots_txt_candidate_files( shawesome_robots_txt_host( $site_id ) );
+	if ( '' === trim( shawesome_robots_txt_get_db_content( $site_id ) ) || array_filter( $files, 'is_file' ) || ! shawesome_robots_txt_can_write( shawesome_robots_txt_dir() ) ) {
+		return '';
+	}
+
+	return reset( $files );
+}
+
+/**
+ * Physical robots.txt to freeze the live robots.txt in. Only offered on a
+ * single site at the root of its host, if no physical robots.txt exists,
+ * the web root is writable and the live robots.txt does not block all
+ * crawlers ("Blocking" mode or hidden from search engines).
+ *
+ * @param int $site_id Site ID.
+ * @return string Absolute file path, '' if not offered.
+ */
+function shawesome_robots_txt_physical_target( $site_id ) {
+	$file = shawesome_robots_txt_physical_file();
+	if ( is_multisite() || ! shawesome_robots_txt_serves_own( $site_id ) || 'block' === shawesome_robots_txt_mode( $site_id ) || ! shawesome_robots_txt_is_public( $site_id ) || is_file( $file ) || ! shawesome_robots_txt_can_write( dirname( $file ) ) ) {
+		return '';
+	}
+
+	return $file;
+}
+
+/**
+ * Write a site's saved rules as its override file, or (with "physical")
+ * the live robots.txt as a physical robots.txt in the web root. Never
+ * overwrites a file; nothing is written if the live request fails.
+ */
+function shawesome_robots_txt_write_file() {
+	shawesome_robots_txt_check_cap();
+	$site_id = shawesome_robots_txt_posted_site_id();
+	check_admin_referer( 'shawesome_robots_txt_write_' . $site_id );
+
+	$physical = ! empty( $_POST['physical'] );
+	$file     = $physical ? shawesome_robots_txt_physical_target( $site_id ) : shawesome_robots_txt_override_target( $site_id );
+	$content  = null;
+	if ( '' !== $file && $physical ) {
+		$fetched = shawesome_robots_txt_fetch( $site_id );
+		// A redirect to another host would freeze the robots.txt of that host.
+		$content = '' === $fetched['redirect'] ? $fetched['body'] : null;
+	} elseif ( '' !== $file ) {
+		$content = shawesome_robots_txt_get_db_content( $site_id );
+	}
+
+	global $wp_filesystem;
+	if ( null === $content || ! WP_Filesystem() || $wp_filesystem->exists( $file ) || ! $wp_filesystem->put_contents( $file, $content, FS_CHMOD_FILE ) ) {
+		shawesome_robots_txt_redirect_to_site( $site_id, 'write-failed' );
+	}
+
+	if ( ! $physical ) {
+		// The new file is meant to be delivered.
+		shawesome_robots_txt_set_site_option( $site_id, SHAWESOME_ROBOTS_TXT_IGNORE_FILE_OPTION, '' );
+	}
+	shawesome_robots_txt_redirect_to_site( $site_id, $physical ? 'physical-written' : 'override-written' );
+}
+add_action( 'admin_post_shawesome_robots_txt_write', 'shawesome_robots_txt_write_file' );
+
+/**
+ * Delete a site's override file, so that its database rules are delivered
+ * again.
+ */
+function shawesome_robots_txt_delete_file() {
+	shawesome_robots_txt_check_cap();
+	$site_id = shawesome_robots_txt_posted_site_id();
+	check_admin_referer( 'shawesome_robots_txt_delete_' . $site_id );
+
+	$file = shawesome_robots_txt_find_file( shawesome_robots_txt_host( $site_id ) );
+
+	global $wp_filesystem;
+	if ( null === $file || ! shawesome_robots_txt_can_write( dirname( $file ) ) || ! WP_Filesystem() || ! $wp_filesystem->delete( $file ) ) {
+		shawesome_robots_txt_redirect_to_site( $site_id, 'delete-failed' );
+	}
+
+	shawesome_robots_txt_redirect_to_site( $site_id, 'deleted' );
+}
+add_action( 'admin_post_shawesome_robots_txt_delete', 'shawesome_robots_txt_delete_file' );
+
+/**
  * Render the settings page: in a network the overview or, with ?site=ID,
  * the editor of one site; on a single site settings and editor.
  */
@@ -1275,13 +1381,18 @@ function shawesome_robots_txt_render_result( $updated, $renamed ) {
 	$renamed_text = sprintf( esc_html__( 'The physical robots.txt was renamed to %s.', 'shawesome-robots-txt' ), '<code>' . esc_html( $renamed ) . '</code>' );
 
 	$messages = array(
-		'settings'       => array( esc_html__( 'Settings saved.', 'shawesome-robots-txt' ), 'success' ),
-		'site'           => array( esc_html__( 'robots.txt saved.', 'shawesome-robots-txt' ), 'success' ),
-		'imported'       => array( esc_html__( 'File copied into the database. Delete the file to make the database content active.', 'shawesome-robots-txt' ), 'success' ),
-		'import-failed'  => array( esc_html__( 'The file could not be read.', 'shawesome-robots-txt' ), 'error' ),
-		'renamed'        => array( $renamed_text, 'success' ),
-		'copied-renamed' => array( $renamed_text . ' ' . esc_html__( 'Its content is now stored in the database.', 'shawesome-robots-txt' ), 'success' ),
-		'rename-failed'  => array( esc_html__( 'The physical robots.txt could not be renamed. Rename or delete it via FTP or your hosting panel.', 'shawesome-robots-txt' ), 'error' ),
+		'settings'         => array( esc_html__( 'Settings saved.', 'shawesome-robots-txt' ), 'success' ),
+		'site'             => array( esc_html__( 'robots.txt saved.', 'shawesome-robots-txt' ), 'success' ),
+		'imported'         => array( esc_html__( 'File copied into the database. Delete the file to make the database content active.', 'shawesome-robots-txt' ), 'success' ),
+		'import-failed'    => array( esc_html__( 'The file could not be read.', 'shawesome-robots-txt' ), 'error' ),
+		'renamed'          => array( $renamed_text, 'success' ),
+		'copied-renamed'   => array( $renamed_text . ' ' . esc_html__( 'Its content is now stored in the database.', 'shawesome-robots-txt' ), 'success' ),
+		'rename-failed'    => array( esc_html__( 'The physical robots.txt could not be renamed. Rename or delete it via FTP or your hosting panel.', 'shawesome-robots-txt' ), 'error' ),
+		'override-written' => array( esc_html__( 'Override file written. It is now delivered instead of your database rules.', 'shawesome-robots-txt' ), 'success' ),
+		'physical-written' => array( esc_html__( 'robots.txt written to the web root. From now on the web server delivers it; mode, options and sitemap of this plugin no longer apply.', 'shawesome-robots-txt' ), 'success' ),
+		'write-failed'     => array( esc_html__( 'The file was not written. It may exist already, or the live robots.txt could not be loaded.', 'shawesome-robots-txt' ), 'error' ),
+		'deleted'          => array( esc_html__( 'Override file removed.', 'shawesome-robots-txt' ), 'success' ),
+		'delete-failed'    => array( esc_html__( 'The override file could not be removed. Delete it via FTP or your hosting panel.', 'shawesome-robots-txt' ), 'error' ),
 	);
 
 	if ( isset( $messages[ $updated ] ) ) {
@@ -1349,7 +1460,7 @@ function shawesome_robots_txt_render_physical() {
 
 	$content = shawesome_robots_txt_read_file( $file );
 	?>
-	<div class="notice notice-error inline">
+	<div class="notice notice-warning inline">
 		<p>
 			<?php
 			printf(
@@ -1579,23 +1690,6 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 			'info',
 			true
 		);
-		if ( '' !== $resolved['content'] ) :
-			?>
-			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
-				<?php shawesome_robots_txt_form_fields( 'import', 'shawesome_robots_txt_import_' . $site_id ); ?>
-				<input type="hidden" name="site_id" value="<?php echo esc_attr( (string) $site_id ); ?>">
-				<?php
-				submit_button(
-					__( 'Copy file into your rules', 'shawesome-robots-txt' ),
-					'secondary',
-					'submit',
-					false,
-					'' === trim( $db_content ) ? null : array( 'data-shrt-confirm' => __( 'Replace your database rules with the content of the file?', 'shawesome-robots-txt' ) )
-				);
-				?>
-			</form>
-			<?php
-		endif;
 	endif;
 
 	if ( $ignored ) {
@@ -1633,10 +1727,14 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 	foreach ( array( 'css_js', 'images', 'pdfs' ) as $key ) {
 		$resource_lines[ $key ] = shawesome_robots_txt_site_rule_lines_for( $key );
 	}
-	$file_content = 'file' === $resolved['source'] ? $resolved['content'] : null;
-	$file_switch  = $has_file ? $on_disk['content'] : null;
-	$sitemap_url  = shawesome_robots_txt_sitemap_url( $site_id );
-	$data         = array(
+	$file_content    = 'file' === $resolved['source'] ? $resolved['content'] : null;
+	$file_switch     = $has_file ? $on_disk['content'] : null;
+	$sitemap_url     = shawesome_robots_txt_sitemap_url( $site_id );
+	$override_target = shawesome_robots_txt_override_target( $site_id );
+	$physical_target = shawesome_robots_txt_physical_target( $site_id );
+	$can_import      = 'file' === $resolved['source'] && '' !== $resolved['content'];
+	$can_delete      = $has_file && shawesome_robots_txt_can_write( dirname( $on_disk['file'] ) );
+	$data            = array(
 		'defaultMode' => $settings['mode'],
 		'seo'         => wp_sprintf( '%l', $seo ),
 		// Content of the override file, also while it is ignored (the switch can be turned off before saving).
@@ -1879,6 +1977,41 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 					<div class="shrt-output" aria-live="polite"></div>
 					<p class="shrt-output__note" hidden></p>
 				</section>
+
+				<section class="shrt-card shrt-files">
+					<header class="shrt-card__head">
+						<h3><?php esc_html_e( 'Files', 'shawesome-robots-txt' ); ?></h3>
+					</header>
+					<div class="shrt-files__item">
+						<button type="button" class="button" data-shrt-download disabled><?php esc_html_e( 'Download robots.txt', 'shawesome-robots-txt' ); ?></button>
+						<p><?php esc_html_e( 'The live robots.txt as a file.', 'shawesome-robots-txt' ); ?></p>
+					</div>
+					<?php if ( $can_import ) : ?>
+						<div class="shrt-files__item">
+							<button type="submit" form="shrt-import" class="button"<?php echo '' === trim( $db_content ) ? '' : ' data-shrt-confirm="' . esc_attr__( 'Replace your database rules with the content of the file?', 'shawesome-robots-txt' ) . '"'; ?>><?php esc_html_e( 'Copy file into your rules', 'shawesome-robots-txt' ); ?></button>
+							<p><?php esc_html_e( 'Copies the override file into your database rules.', 'shawesome-robots-txt' ); ?></p>
+						</div>
+					<?php endif; ?>
+					<?php if ( $can_delete ) : ?>
+						<div class="shrt-files__item">
+							<button type="submit" form="shrt-delete" class="button" data-shrt-confirm="<?php echo esc_attr( trim( (string) $on_disk['content'] ) === trim( $db_content ) ? __( 'Delete the override file? Your database rules are delivered again.', 'shawesome-robots-txt' ) : __( 'Delete the override file? Its content differs from your database rules and is lost. Use "Copy file into your rules" first to keep it.', 'shawesome-robots-txt' ) ); ?>"><?php esc_html_e( 'Remove override file', 'shawesome-robots-txt' ); ?></button>
+							<p><?php esc_html_e( 'Deletes the override file, so that your database rules are delivered again.', 'shawesome-robots-txt' ); ?></p>
+						</div>
+					<?php endif; ?>
+					<?php if ( '' !== $override_target ) : ?>
+						<div class="shrt-files__item">
+							<button type="submit" form="shrt-write" class="button" data-shrt-confirm="<?php esc_attr_e( 'Write your saved rules to the override file? It is then delivered, and your rules are read-only here until the file is removed.', 'shawesome-robots-txt' ); ?>"><?php esc_html_e( 'Save as override file', 'shawesome-robots-txt' ); ?></button>
+							<?php /* translators: %s: file path */ ?>
+							<p><?php echo wp_kses( sprintf( __( 'Writes your saved rules to %s. Crawler options, paths and sitemap are still added.', 'shawesome-robots-txt' ), '<code>' . esc_html( $override_target ) . '</code>' ), array( 'code' => array() ) ); ?></p>
+						</div>
+					<?php endif; ?>
+					<?php if ( '' !== $physical_target ) : ?>
+						<div class="shrt-files__item">
+							<button type="submit" form="shrt-write" name="physical" value="1" class="button" data-shrt-confirm="<?php esc_attr_e( 'Write the live robots.txt to the web root? From then on the web server delivers it, and this plugin no longer applies.', 'shawesome-robots-txt' ); ?>"><?php esc_html_e( 'Save as robots.txt in the web root', 'shawesome-robots-txt' ); ?></button>
+							<p><?php esc_html_e( 'Freezes the live robots.txt as a physical file. From then on the web server delivers it; mode, options and sitemap of this plugin no longer apply.', 'shawesome-robots-txt' ); ?></p>
+						</div>
+					<?php endif; ?>
+				</section>
 			</aside>
 		</div>
 
@@ -1888,6 +2021,20 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 			<?php submit_button( __( 'Save robots.txt', 'shawesome-robots-txt' ), 'primary', 'submit', false ); ?>
 		</div>
 	</form>
+	<?php
+	// Outside the editor, as forms cannot be nested; the buttons in the "Files" card send them.
+	$file_forms = array(
+		'write'  => '' !== $override_target || '' !== $physical_target,
+		'import' => $can_import,
+		'delete' => $can_delete,
+	);
+	foreach ( array_keys( array_filter( $file_forms ) ) as $file_action ) :
+		?>
+		<form id="<?php echo esc_attr( 'shrt-' . $file_action ); ?>" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+			<?php shawesome_robots_txt_form_fields( $file_action, 'shawesome_robots_txt_' . $file_action . '_' . $site_id ); ?>
+			<input type="hidden" name="site_id" value="<?php echo esc_attr( (string) $site_id ); ?>">
+		</form>
+	<?php endforeach; ?>
 	<?php
 }
 
