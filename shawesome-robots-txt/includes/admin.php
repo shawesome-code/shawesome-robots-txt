@@ -1295,14 +1295,15 @@ function shawesome_robots_txt_can_write( $dir ) {
 
 /**
  * Override file to write a site's saved rules to. Only offered if the site
- * has saved rules, no override file exists and the directory is writable.
+ * gets its own robots.txt, has saved rules, no override file exists and the
+ * directory is writable.
  *
  * @param int $site_id Site ID (ignored on a single site).
  * @return string Absolute file path, '' if not offered.
  */
 function shawesome_robots_txt_override_target( $site_id ) {
 	$files = shawesome_robots_txt_candidate_files( shawesome_robots_txt_host( $site_id ) );
-	if ( '' === trim( shawesome_robots_txt_get_db_content( $site_id ) ) || array_filter( $files, 'is_file' ) || ! shawesome_robots_txt_can_write( shawesome_robots_txt_dir() ) ) {
+	if ( ! shawesome_robots_txt_serves_own( $site_id ) || '' === trim( shawesome_robots_txt_get_db_content( $site_id ) ) || array_filter( $files, 'is_file' ) || ! shawesome_robots_txt_can_write( shawesome_robots_txt_dir() ) ) {
 		return '';
 	}
 
@@ -1370,7 +1371,8 @@ function shawesome_robots_txt_delete_file() {
 	$site_id = shawesome_robots_txt_posted_site_id();
 	check_admin_referer( 'shawesome_robots_txt_delete_' . $site_id );
 
-	$file = shawesome_robots_txt_find_file( shawesome_robots_txt_host( $site_id ) );
+	// A site with a path shares the file of its host.
+	$file = shawesome_robots_txt_serves_own( $site_id ) ? shawesome_robots_txt_find_file( shawesome_robots_txt_host( $site_id ) ) : null;
 
 	global $wp_filesystem;
 	if ( null === $file || ! shawesome_robots_txt_can_write( dirname( $file ) ) || ! WP_Filesystem() || ! $wp_filesystem->delete( $file ) ) {
