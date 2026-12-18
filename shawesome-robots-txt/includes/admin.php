@@ -3,8 +3,9 @@
  * Admin: settings, editor, overview of all sites (network), handling of a
  * physical robots.txt and SEO plugin detection.
  *
- * On a single site the page is under Settings, in a network under
- * Network Admin → Settings. Forms are posted to admin-post.php in both cases.
+ * The page is in the shared shawesome menu: on a single site in the admin, in
+ * a network in the network admin. Forms are posted to admin-post.php in both
+ * cases.
  *
  * @package Shawesome_Robots_Txt
  */
