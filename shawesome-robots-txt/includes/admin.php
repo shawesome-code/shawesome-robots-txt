@@ -568,23 +568,16 @@ function shawesome_robots_txt_pending_sitemaps( $status ) {
  * Request a sitemap: HEAD, or GET if the server does not support HEAD.
  *
  * The URL comes from the robots.txt, which site administrators may edit, so
- * the safe request functions refuse local and private addresses. Only the
- * host of the site itself is allowed there (e.g. a network in a local
- * network, checked from the network admin).
+ * the safe request functions refuse local and private addresses. WordPress
+ * itself allows the host of the site and, in a network, those of its sites.
  *
- * @param string $url     Sitemap URL.
- * @param int    $site_id Site the sitemap belongs to.
+ * @param string $url Sitemap URL.
  * @return string '' if reachable, otherwise the error (message or HTTP status code).
  */
-function shawesome_robots_txt_check_sitemap( $url, $site_id ) {
+function shawesome_robots_txt_check_sitemap( $url ) {
 	if ( ! preg_match( '#^https?://#i', $url ) ) {
 		return __( 'Invalid URL', 'shawesome-robots-txt' );
 	}
-
-	$own_host = function ( $external, $host ) use ( $site_id ) {
-		return $external || strtolower( $host ) === shawesome_robots_txt_host( $site_id );
-	};
-	add_filter( 'http_request_host_is_external', $own_host, 10, 2 );
 
 	$response = wp_safe_remote_head( $url, array( 'timeout' => 5 ) );
 	$code     = (int) wp_remote_retrieve_response_code( $response );
@@ -598,8 +591,6 @@ function shawesome_robots_txt_check_sitemap( $url, $site_id ) {
 		);
 		$code     = (int) wp_remote_retrieve_response_code( $response );
 	}
-
-	remove_filter( 'http_request_host_is_external', $own_host, 10 );
 
 	if ( is_wp_error( $response ) ) {
 		return $response->get_error_message();
@@ -968,7 +959,7 @@ function shawesome_robots_txt_ajax_sitemap() {
 
 	if ( $pending ) {
 		$status['sitemap_checks'][ $pending[0] ] = array(
-			'error' => shawesome_robots_txt_check_sitemap( $pending[0], $site_id ),
+			'error' => shawesome_robots_txt_check_sitemap( $pending[0] ),
 			'time'  => time(),
 		);
 		shawesome_robots_txt_set_site_option( $site_id, SHAWESOME_ROBOTS_TXT_STATUS_OPTION, $status );
