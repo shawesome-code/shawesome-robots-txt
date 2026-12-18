@@ -5,10 +5,10 @@ Shared admin code of the shawesome WordPress plugins: the **shawesome** menu in 
 The start page shows the plugins with the author `shawesome` as cards, active ones first:
 
 - **Active** – with a link to their settings page
-- **Installed** – the inactive ones, with an activate button; in a network, only in the network admin
+- **Installed** – the inactive ones, with an activate button; in a network, the admin of a site shows only those the user can activate there, so no network-only plugins
 - **Recommended** – the other plugins of the author `shawesome` in the WordPress plugin directory, with an install button; only for users who can install plugins and, in a network, only in the network admin; refreshed once a day, and the last result stays if the directory cannot be reached
 
-Tiles at the top count the plugins per state and filter the cards. Each card shows the icon from the plugin directory, the state, the version and one main action; plugins listed in the directory also get a link to their details and, once they have them, their rating (linked to the reviews) and active installations (from 10). Below the cards are links to shawesome.de and the shawesome profile on WordPress.org. Plugins with a new version are marked and link to the WordPress plugins screen, where updates and activation run.
+Tiles at the top count the plugins per state and filter the cards; in a network, the admin of a site has no tiles for recommended plugins and updates, and no tiles at all without inactive plugins to activate. Each card shows the icon from the plugin directory, the state, the version and one main action; plugins listed in the directory also get a link to their details and, once they have them, their rating (linked to the reviews) and active installations (from 10). Below the cards are links to shawesome.de and the shawesome profile on WordPress.org. Plugins with a new version are marked and link to the WordPress plugins screen, where updates and activation run.
 
 On the plugins screen, each shawesome plugin listed in the plugin directory gets links to its WordPress.org page and its reviews.
 

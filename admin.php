@@ -121,9 +121,9 @@ function shawesome_admin_load_page() {
 
 /**
  * Plugins by shawesome in the current admin. Active means network-activated in
- * the network admin and active in any way in the admin of a site. Inactive
- * ones are left out in the admin of a site in a network, where plugins are
- * managed in the network admin.
+ * the network admin and active in any way in the admin of a site. In the admin
+ * of a site in a network, inactive ones are left out unless the user can
+ * activate them there; network-only plugins never can be.
  *
  * @return array<string, array> Plugin file => plugin data, plus 'Active', 'Page',
  *                              the menu slug of its settings page or '', and
@@ -146,7 +146,11 @@ function shawesome_admin_plugins() {
 	foreach ( get_plugins() as $file => $data ) {
 		$active = is_network_admin() ? is_plugin_active_for_network( $file ) : is_plugin_active( $file );
 
-		if ( ( ! $active && $in_site ) || 0 !== strcasecmp( $data['Author'], 'shawesome' ) ) {
+		if ( 0 !== strcasecmp( $data['Author'], 'shawesome' ) ) {
+			continue;
+		}
+
+		if ( ! $active && $in_site && ( is_network_only_plugin( $file ) || ! current_user_can( 'activate_plugin', $file ) ) ) {
 			continue;
 		}
 
@@ -473,7 +477,8 @@ function shawesome_admin_status() {
 
 /**
  * Render the start page: tiles with the number of plugins per filter, which
- * filter the cards (?filter=), and the cards, active ones first.
+ * filter the cards (?filter=), and the cards, active ones first. The admin of
+ * a site in a network only gets the tiles that can apply there.
  */
 function shawesome_admin_render_page() {
 	if ( ! current_user_can( shawesome_admin_capability() ) ) {
@@ -505,6 +510,14 @@ function shawesome_admin_render_page() {
 		$counts[ $state ] = count( wp_list_filter( $cards, array( 'state' => $state ) ) );
 	}
 
+	// Plugins are installed and updated in the network admin, not in the admin of a site.
+	if ( is_multisite() && ! is_network_admin() ) {
+		unset( $filters['recommended'], $filters['update'] );
+		if ( ! $counts['installed'] ) {
+			unset( $filters['installed'] );
+		}
+	}
+
 	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only.
 	$filter = isset( $_GET['filter'] ) ? sanitize_key( wp_unslash( $_GET['filter'] ) ) : 'all';
 	if ( ! isset( $filters[ $filter ] ) ) {
@@ -521,15 +534,17 @@ function shawesome_admin_render_page() {
 	<div class="wrap shawesome-admin">
 		<h1>shawesome</h1>
 
-		<nav class="shawesome-admin-filters" aria-label="<?php esc_attr_e( 'Filter plugins list' ); ?>">
-			<?php foreach ( $filters as $key => $label ) : ?>
-				<?php $current = $key === $filter; ?>
-				<a href="<?php echo esc_url( $current || 'all' === $key ? $base : add_query_arg( 'filter', $key, $base ) ); ?>" class="shawesome-admin-filter<?php echo 'update' === $key && $counts[ $key ] ? ' has-updates' : ''; ?>"<?php echo $current ? ' aria-current="page"' : ''; ?>>
-					<span class="shawesome-admin-filter-count"><?php echo esc_html( number_format_i18n( $counts[ $key ] ) ); ?></span>
-					<span class="shawesome-admin-filter-label"><?php echo esc_html( $label ); ?></span>
-				</a>
-			<?php endforeach; ?>
-		</nav>
+		<?php if ( count( $filters ) > 2 ) : // "All" and "Active" alone show the same. ?>
+			<nav class="shawesome-admin-filters" aria-label="<?php esc_attr_e( 'Filter plugins list' ); ?>">
+				<?php foreach ( $filters as $key => $label ) : ?>
+					<?php $current = $key === $filter; ?>
+					<a href="<?php echo esc_url( $current || 'all' === $key ? $base : add_query_arg( 'filter', $key, $base ) ); ?>" class="shawesome-admin-filter<?php echo 'update' === $key && $counts[ $key ] ? ' has-updates' : ''; ?>"<?php echo $current ? ' aria-current="page"' : ''; ?>>
+						<span class="shawesome-admin-filter-count"><?php echo esc_html( number_format_i18n( $counts[ $key ] ) ); ?></span>
+						<span class="shawesome-admin-filter-label"><?php echo esc_html( $label ); ?></span>
+					</a>
+				<?php endforeach; ?>
+			</nav>
+		<?php endif; ?>
 
 		<h2><?php echo esc_html( $filters[ $filter ] ); ?></h2>
 		<?php if ( $cards ) : ?>
