@@ -4,8 +4,9 @@
  * physical robots.txt and SEO plugin detection.
  *
  * The page is in the shared shawesome menu: on a single site in the admin, in
- * a network in the network admin. Forms are posted to admin-post.php in both
- * cases.
+ * a network in the network admin, and there also in the admin of each site
+ * (editor of that site or a notice who manages it). Forms are posted to
+ * admin-post.php in all cases.
  *
  * @package Shawesome_Robots_Txt
  */
@@ -25,6 +26,28 @@ require_once __DIR__ . '/shawesome-wordpress-admin/loader.php';
  */
 function shawesome_robots_txt_capability() {
 	return is_multisite() ? 'manage_network_options' : 'manage_options';
+}
+
+/**
+ * What the current user may change in the editor of a site: everything with
+ * the capability of the plugin, only the rules text as an administrator of
+ * the current network site if the settings allow it (and the site serves its
+ * own robots.txt), nothing otherwise.
+ *
+ * @param int $site_id Site ID.
+ * @return string 'all', 'rules' or ''.
+ */
+function shawesome_robots_txt_access( $site_id ) {
+	if ( current_user_can( shawesome_robots_txt_capability() ) ) {
+		return 'all';
+	}
+
+	$settings = shawesome_robots_txt_get_settings();
+	if ( is_multisite() && $settings['site_admins'] && get_current_blog_id() === $site_id && current_user_can( 'manage_options' ) && shawesome_robots_txt_serves_own( $site_id ) ) {
+		return 'rules';
+	}
+
+	return '';
 }
 
 /**
@@ -69,11 +92,12 @@ function shawesome_robots_txt_active_seo_plugins( $site_id ) {
 /**
  * URL of the settings page, optionally for one site's editor.
  *
- * @param array $args Query arguments.
+ * @param array $args       Query arguments.
+ * @param bool  $site_admin Whether to use the page in the admin of the current site (networks).
  * @return string
  */
-function shawesome_robots_txt_page_url( $args = array() ) {
-	$url = is_multisite()
+function shawesome_robots_txt_page_url( $args = array(), $site_admin = false ) {
+	$url = is_multisite() && ! $site_admin
 		? network_admin_url( 'admin.php?page=shawesome-robots-txt' )
 		: admin_url( 'admin.php?page=shawesome-robots-txt' );
 
@@ -99,10 +123,34 @@ function shawesome_robots_txt_admin_menu() {
 add_action( is_multisite() ? 'network_admin_menu' : 'admin_menu', 'shawesome_robots_txt_admin_menu' );
 
 /**
+ * Add the page to the shared "shawesome" menu in the admin of a network site,
+ * for its administrators and super admins (see
+ * shawesome_robots_txt_render_site_page()).
+ */
+function shawesome_robots_txt_site_admin_menu() {
+	$hook = add_submenu_page(
+		'shawesome',
+		__( 'robots.txt', 'shawesome-robots-txt' ),
+		__( 'robots.txt', 'shawesome-robots-txt' ),
+		'manage_options',
+		'shawesome-robots-txt',
+		'shawesome_robots_txt_render_site_page'
+	);
+
+	add_action( 'load-' . $hook, 'shawesome_robots_txt_load_page' );
+}
+if ( is_multisite() ) {
+	add_action( 'admin_menu', 'shawesome_robots_txt_site_admin_menu' );
+}
+
+/**
  * Load the styles and the script of the plugin page (only there).
  */
 function shawesome_robots_txt_load_page() {
-	shawesome_robots_txt_create_dir();
+	// Site administrators cannot use the override files.
+	if ( current_user_can( shawesome_robots_txt_capability() ) ) {
+		shawesome_robots_txt_create_dir();
+	}
 
 	add_action(
 		'admin_enqueue_scripts',
@@ -519,18 +567,29 @@ function shawesome_robots_txt_pending_sitemaps( $status ) {
 /**
  * Request a sitemap: HEAD, or GET if the server does not support HEAD.
  *
- * @param string $url Sitemap URL.
+ * The URL comes from the robots.txt, which site administrators may edit, so
+ * the safe request functions refuse local and private addresses. Only the
+ * host of the site itself is allowed there (e.g. a network in a local
+ * network, checked from the network admin).
+ *
+ * @param string $url     Sitemap URL.
+ * @param int    $site_id Site the sitemap belongs to.
  * @return string '' if reachable, otherwise the error (message or HTTP status code).
  */
-function shawesome_robots_txt_check_sitemap( $url ) {
+function shawesome_robots_txt_check_sitemap( $url, $site_id ) {
 	if ( ! preg_match( '#^https?://#i', $url ) ) {
 		return __( 'Invalid URL', 'shawesome-robots-txt' );
 	}
 
-	$response = wp_remote_head( $url, array( 'timeout' => 5 ) );
+	$own_host = function ( $external, $host ) use ( $site_id ) {
+		return $external || strtolower( $host ) === shawesome_robots_txt_host( $site_id );
+	};
+	add_filter( 'http_request_host_is_external', $own_host, 10, 2 );
+
+	$response = wp_safe_remote_head( $url, array( 'timeout' => 5 ) );
 	$code     = (int) wp_remote_retrieve_response_code( $response );
 	if ( in_array( $code, array( 405, 501 ), true ) ) {
-		$response = wp_remote_get(
+		$response = wp_safe_remote_get(
 			$url,
 			array(
 				'timeout'             => 5,
@@ -539,6 +598,8 @@ function shawesome_robots_txt_check_sitemap( $url ) {
 		);
 		$code     = (int) wp_remote_retrieve_response_code( $response );
 	}
+
+	remove_filter( 'http_request_host_is_external', $own_host, 10 );
 
 	if ( is_wp_error( $response ) ) {
 		return $response->get_error_message();
@@ -866,10 +927,10 @@ function shawesome_robots_txt_status_html( $items, $status, $format = 'lines' ) 
  * AJAX: check the robots.txt of a site and return its status HTML.
  */
 function shawesome_robots_txt_ajax_scan() {
-	shawesome_robots_txt_check_cap();
 	check_ajax_referer( 'shawesome_robots_txt_scan' );
 
 	$site_id = shawesome_robots_txt_posted_site_id();
+	shawesome_robots_txt_check_access( $site_id );
 	$format  = isset( $_POST['format'] ) && 'pills' === $_POST['format'] ? 'pills' : 'lines';
 	$fetched = shawesome_robots_txt_fetch( $site_id );
 	$status  = shawesome_robots_txt_scan( $site_id, $fetched, ! empty( $_POST['fresh'] ) );
@@ -897,17 +958,17 @@ add_action( 'wp_ajax_shawesome_robots_txt_scan', 'shawesome_robots_txt_ajax_scan
  * per site at a time.
  */
 function shawesome_robots_txt_ajax_sitemap() {
-	shawesome_robots_txt_check_cap();
 	check_ajax_referer( 'shawesome_robots_txt_scan' );
 
 	$site_id = shawesome_robots_txt_posted_site_id();
+	shawesome_robots_txt_check_access( $site_id );
 	$format  = isset( $_POST['format'] ) && 'pills' === $_POST['format'] ? 'pills' : 'lines';
 	$status  = shawesome_robots_txt_get_status( $site_id );
 	$pending = shawesome_robots_txt_pending_sitemaps( $status );
 
 	if ( $pending ) {
 		$status['sitemap_checks'][ $pending[0] ] = array(
-			'error' => shawesome_robots_txt_check_sitemap( $pending[0] ),
+			'error' => shawesome_robots_txt_check_sitemap( $pending[0], $site_id ),
 			'time'  => time(),
 		);
 		shawesome_robots_txt_set_site_option( $site_id, SHAWESOME_ROBOTS_TXT_STATUS_OPTION, $status );
@@ -997,6 +1058,21 @@ function shawesome_robots_txt_check_cap() {
 }
 
 /**
+ * Check that the current user may use the editor of a site, die otherwise.
+ *
+ * @param int $site_id Site ID.
+ * @return string 'all' or 'rules' (see shawesome_robots_txt_access()).
+ */
+function shawesome_robots_txt_check_access( $site_id ) {
+	$access = shawesome_robots_txt_access( $site_id );
+	if ( '' === $access ) {
+		wp_die( esc_html__( 'Sorry, you are not allowed to manage the robots.txt.', 'shawesome-robots-txt' ) );
+	}
+
+	return $access;
+}
+
+/**
  * Site posted to a per-site action, die if it does not exist. On a single
  * site this is always the current site.
  *
@@ -1047,6 +1123,8 @@ function shawesome_robots_txt_save_settings() {
 			// The option is only shown in networks with subdirectories; keep it otherwise.
 			'path_sites'     => isset( $_POST['path_sites_shown'] ) ? ! empty( $_POST['path_sites'] ) : $settings['path_sites'],
 			'status_hours'   => isset( $_POST['status_hours'] ) ? min( 720, max( 1, absint( $_POST['status_hours'] ) ) ) : $settings['status_hours'],
+			// The option is only shown in networks; keep it otherwise.
+			'site_admins'    => isset( $_POST['site_admins_shown'] ) ? ! empty( $_POST['site_admins'] ) : $settings['site_admins'],
 		)
 	);
 
@@ -1063,18 +1141,20 @@ function shawesome_robots_txt_save_settings() {
 add_action( 'admin_post_shawesome_robots_txt_save', 'shawesome_robots_txt_save_settings' );
 
 /**
- * Redirect back to the editor of a site after an action.
+ * Redirect back to the editor of a site after an action: in the admin of the
+ * site if the form came from there, otherwise in the network admin.
  *
  * @param int    $site_id Site ID.
  * @param string $updated Result of the action.
  */
 function shawesome_robots_txt_redirect_to_site( $site_id, $updated ) {
-	$args = array( 'updated' => $updated );
-	if ( is_multisite() ) {
+	$site_admin = ! empty( $_POST['site_admin'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by the caller.
+	$args       = array( 'updated' => $updated );
+	if ( is_multisite() && ! $site_admin ) {
 		$args['site'] = $site_id;
 	}
 
-	wp_safe_redirect( shawesome_robots_txt_page_url( $args ) );
+	wp_safe_redirect( shawesome_robots_txt_page_url( $args, $site_admin ) );
 	exit;
 }
 
@@ -1082,8 +1162,8 @@ function shawesome_robots_txt_redirect_to_site( $site_id, $updated ) {
  * Save a site's robots.txt content.
  */
 function shawesome_robots_txt_save_site() {
-	shawesome_robots_txt_check_cap();
 	$site_id = shawesome_robots_txt_posted_site_id();
+	$access  = shawesome_robots_txt_check_access( $site_id );
 	check_admin_referer( 'shawesome_robots_txt_save_site_' . $site_id );
 
 	// robots.txt is served as text/plain and may contain characters such as
@@ -1093,6 +1173,11 @@ function shawesome_robots_txt_save_site() {
 	if ( isset( $_POST['content'] ) ) {
 		$content = wp_unslash( $_POST['content'] ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 		shawesome_robots_txt_set_db_content( $site_id, str_replace( "\0", '', wp_check_invalid_utf8( (string) $content, true ) ) );
+	}
+
+	// Site administrators change only the rules text; mode, options and the override file stay as they are.
+	if ( 'all' !== $access ) {
+		shawesome_robots_txt_redirect_to_site( $site_id, 'site' );
 	}
 
 	// The switch is only shown while an override file exists; keep the stored value otherwise.
@@ -1158,13 +1243,16 @@ function shawesome_robots_txt_posted_rules() {
  * the preview in the editor. Built by the same function as the robots.txt.
  */
 function shawesome_robots_txt_ajax_preview() {
-	shawesome_robots_txt_check_cap();
 	check_ajax_referer( 'shawesome_robots_txt_preview' );
 
 	$site_id = shawesome_robots_txt_posted_site_id();
+	$access  = shawesome_robots_txt_check_access( $site_id );
 	$output  = isset( $_POST['rules_text'] ) ? (string) wp_unslash( $_POST['rules_text'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- only searched for the sitemap URL.
 
-	wp_send_json_success( shawesome_robots_txt_added_block( $site_id, $output, shawesome_robots_txt_parse_rules( shawesome_robots_txt_posted_rules() ) ) );
+	// Site administrators do not see the options, so the stored ones apply.
+	$rules = 'all' === $access ? shawesome_robots_txt_parse_rules( shawesome_robots_txt_posted_rules() ) : null;
+
+	wp_send_json_success( shawesome_robots_txt_added_block( $site_id, $output, $rules ) );
 }
 add_action( 'wp_ajax_shawesome_robots_txt_preview', 'shawesome_robots_txt_ajax_preview' );
 
@@ -1401,10 +1489,7 @@ function shawesome_robots_txt_render_page() {
 	}
 
 	echo '<div class="wrap">';
-	// Same text as the plugin name in the header, so it shares its translation.
-	echo '<h1>' . esc_html__( 'shawesome robots.txt – Per-Site Rules for Single Sites and Multisite', 'shawesome-robots-txt' ) . '</h1>';
-	/* translators: %s: version number of the plugin */
-	echo '<p class="shrt-version">' . esc_html( sprintf( __( 'Version %s', 'shawesome-robots-txt' ), SHAWESOME_ROBOTS_TXT_VERSION ) ) . '</p>';
+	shawesome_robots_txt_render_title();
 
 	echo '<nav class="nav-tab-wrapper">';
 	foreach ( $tabs as $slug => $label ) {
@@ -1434,6 +1519,57 @@ function shawesome_robots_txt_render_page() {
 		} else {
 			shawesome_robots_txt_render_editor( get_current_blog_id(), $updated );
 		}
+	}
+
+	echo '</div>';
+}
+
+/**
+ * Render the title of the page with the version.
+ */
+function shawesome_robots_txt_render_title() {
+	// Same text as the plugin name in the header, so it shares its translation.
+	echo '<h1>' . esc_html__( 'shawesome robots.txt – Per-Site Rules for Single Sites and Multisite', 'shawesome-robots-txt' ) . '</h1>';
+	/* translators: %s: version number of the plugin */
+	echo '<p class="shrt-version">' . esc_html( sprintf( __( 'Version %s', 'shawesome-robots-txt' ), SHAWESOME_ROBOTS_TXT_VERSION ) ) . '</p>';
+}
+
+/**
+ * Render the page in the admin of a network site: the editor of the site
+ * (all of it for super admins, the rules text for its administrators if the
+ * settings allow it) or a notice who manages its robots.txt.
+ */
+function shawesome_robots_txt_render_site_page() {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+
+	$site_id  = get_current_blog_id();
+	$access   = shawesome_robots_txt_access( $site_id );
+	$settings = shawesome_robots_txt_get_settings();
+	$updated  = isset( $_GET['updated'] ) ? sanitize_key( wp_unslash( $_GET['updated'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only.
+
+	echo '<div class="wrap">';
+	shawesome_robots_txt_render_title();
+	shawesome_robots_txt_render_result( $updated, '' );
+
+	if ( '' !== $access ) {
+		shawesome_robots_txt_render_editor( $site_id, $updated, true );
+	} elseif ( ! shawesome_robots_txt_serves_own( $site_id ) ) {
+		shawesome_robots_txt_notice(
+			sprintf(
+				/* translators: %s: URL of the robots.txt at the root of the host */
+				esc_html__( 'Crawlers only request the robots.txt at the root of the host, so %s applies to this site as well.', 'shawesome-robots-txt' ),
+				'<code>' . esc_html( set_url_scheme( 'http://' . shawesome_robots_txt_host( $site_id ) . '/robots.txt' ) ) . '</code>'
+			) . ' ' . ( $settings['site_admins']
+				? esc_html__( 'It is managed in the admin of the site at that address.', 'shawesome-robots-txt' )
+				: esc_html__( 'It is managed by the network administrator.', 'shawesome-robots-txt' ) ),
+			'info',
+			true
+		);
+	} else {
+		shawesome_robots_txt_notice( esc_html__( 'The robots.txt of this site is managed by the network administrator.', 'shawesome-robots-txt' ), 'info', true );
+		echo '<p><a class="button" href="' . esc_url( get_home_url( $site_id, 'robots.txt' ) ) . '" target="_blank" rel="noopener">' . esc_html__( 'Open live robots.txt', 'shawesome-robots-txt' ) . ' <span aria-hidden="true">&#8599;</span><span class="screen-reader-text">' . esc_html__( '(opens in a new tab)', 'shawesome-robots-txt' ) . '</span></a></p>';
 	}
 
 	echo '</div>';
@@ -1702,6 +1838,16 @@ function shawesome_robots_txt_render_settings( $updated = '' ) {
 					<input type="checkbox" role="switch" class="shrt-switch-toggle" id="shrt-path-sites" name="path_sites" value="1" <?php checked( $settings['path_sites'] ); ?>>
 				</div>
 			<?php endif; ?>
+			<?php if ( is_multisite() ) : ?>
+				<div class="shrt-row">
+					<div>
+						<label for="shrt-site-admins" class="shrt-row__title"><?php esc_html_e( 'Site administrators edit their rules', 'shawesome-robots-txt' ); ?></label>
+						<p><?php esc_html_e( 'Administrators of a site can edit the rules text of their own site in its admin. Mode, crawler options, override files and the other sites stay with the network administrators. Without this, they only see who manages the robots.txt.', 'shawesome-robots-txt' ); ?></p>
+					</div>
+					<input type="hidden" name="site_admins_shown" value="1">
+					<input type="checkbox" role="switch" class="shrt-switch-toggle" id="shrt-site-admins" name="site_admins" value="1" <?php checked( $settings['site_admins'] ); ?>>
+				</div>
+			<?php endif; ?>
 			<div class="shrt-row">
 				<div>
 					<label for="shrt-status-hours" class="shrt-row__title"><?php esc_html_e( 'Re-check status after', 'shawesome-robots-txt' ); ?></label>
@@ -1728,10 +1874,14 @@ function shawesome_robots_txt_render_settings( $updated = '' ) {
  * mode, the rules and the crawler options, the output (preview and live) and
  * a bar to save.
  *
- * @param int    $site_id Site ID.
- * @param string $updated Result of the last action.
+ * Site administrators get only the rules text, the status and the output
+ * (shawesome_robots_txt_access()).
+ *
+ * @param int    $site_id    Site ID.
+ * @param string $updated    Result of the last action.
+ * @param bool   $site_admin Whether the editor is shown in the admin of the site (networks).
  */
-function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
+function shawesome_robots_txt_render_editor( $site_id, $updated = '', $site_admin = false ) {
 	if ( ! shawesome_robots_txt_serves_own( $site_id ) ) {
 		if ( is_multisite() ) {
 			shawesome_robots_txt_render_served_by( $site_id );
@@ -1739,6 +1889,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 		return;
 	}
 
+	$full     = 'all' === shawesome_robots_txt_access( $site_id );
 	$resolved = shawesome_robots_txt_resolve( $site_id );
 	$on_disk  = shawesome_robots_txt_resolve( $site_id, false );
 	$has_file = 'file' === $on_disk['source'];
@@ -1820,7 +1971,8 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 	$can_import      = 'file' === $resolved['source'] && '' !== $resolved['content'];
 	$can_delete      = $has_file && shawesome_robots_txt_can_write( dirname( $on_disk['file'] ) );
 	$data            = array(
-		'defaultMode' => $settings['mode'],
+		// Without the mode cards the script uses this mode.
+		'defaultMode' => $full ? $settings['mode'] : $mode,
 		'seo'         => wp_sprintf( '%l', $seo ),
 		// Content of the override file, also while it is ignored (the switch can be turned off before saving).
 		'file'        => $file_switch,
@@ -1835,10 +1987,13 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 	<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="shrt-editor shrt-dirty" data-shrt="<?php echo esc_attr( wp_json_encode( $data ) ); ?>">
 		<?php shawesome_robots_txt_form_fields( 'save_site', 'shawesome_robots_txt_save_site_' . $site_id ); ?>
 		<input type="hidden" name="site_id" value="<?php echo esc_attr( (string) $site_id ); ?>">
+		<?php if ( $site_admin ) : ?>
+			<input type="hidden" name="site_admin" value="1">
+		<?php endif; ?>
 
 		<div class="shrt-card shrt-head">
 			<div class="shrt-head__site">
-				<?php if ( is_multisite() ) : ?>
+				<?php if ( is_multisite() && $full ) : ?>
 					<a href="<?php echo esc_url( shawesome_robots_txt_page_url() ); ?>">&larr; <?php esc_html_e( 'All sites', 'shawesome-robots-txt' ); ?></a>
 				<?php endif; ?>
 				<h2><?php echo esc_html( shawesome_robots_txt_host( $site_id ) ); ?></h2>
@@ -1853,6 +2008,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 
 		<div class="shrt-layout">
 			<div class="shrt-main">
+				<?php if ( $full ) : ?>
 				<section class="shrt-card">
 					<header class="shrt-card__head">
 						<div class="shrt-card__title">
@@ -1870,6 +2026,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 						<?php endforeach; ?>
 					</fieldset>
 				</section>
+				<?php endif; ?>
 
 				<p class="shrt-blocked-note"<?php echo 'block' === $mode || $hidden ? '' : ' hidden'; ?>><?php esc_html_e( '"Blocking" mode: all crawlers are blocked from all paths. The options below are kept, but not delivered.', 'shawesome-robots-txt' ); ?></p>
 				<div class="shrt-blockable"<?php echo 'block' === $mode || $hidden ? ' inert' : ''; ?>>
@@ -1878,8 +2035,8 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 						<?php // Read-only while a file exists: the form sends no content, saving keeps the database rules. ?>
 						<header class="shrt-card__head">
 							<div class="shrt-card__title">
-								<h3>2 &middot; <?php esc_html_e( 'Your rules', 'shawesome-robots-txt' ); ?></h3>
-								<span><?php esc_html_e( 'Read-only while an override file exists. Mode and options can still be changed.', 'shawesome-robots-txt' ); ?></span>
+								<h3><?php echo $full ? '2 &middot; ' : ''; ?><?php esc_html_e( 'Your rules', 'shawesome-robots-txt' ); ?></h3>
+								<span><?php echo esc_html( $full ? __( 'Read-only while an override file exists. Mode and options can still be changed.', 'shawesome-robots-txt' ) : __( 'Read-only while an override file exists.', 'shawesome-robots-txt' ) ); ?></span>
 							</div>
 							<div class="shrt-card__actions">
 								<div class="shrt-switch" role="group" aria-label="<?php esc_attr_e( 'Your rules', 'shawesome-robots-txt' ); ?>">
@@ -1893,7 +2050,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 					<?php else : ?>
 						<header class="shrt-card__head">
 							<div class="shrt-card__title">
-								<h3>2 &middot; <label for="shrt-content"><?php esc_html_e( 'Your rules', 'shawesome-robots-txt' ); ?></label></h3>
+								<h3><?php echo $full ? '2 &middot; ' : ''; ?><label for="shrt-content"><?php esc_html_e( 'Your rules', 'shawesome-robots-txt' ); ?></label></h3>
 								<span><?php esc_html_e( 'Leave empty to keep the robots.txt generated by WordPress and SEO plugins.', 'shawesome-robots-txt' ); ?></span>
 							</div>
 							<div class="shrt-card__actions">
@@ -1902,7 +2059,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 						</header>
 						<textarea id="shrt-content" name="content" class="shrt-rules" spellcheck="false" placeholder="<?php echo esc_attr( shawesome_robots_txt_example_rules( $site_id ) ); ?>"><?php echo esc_textarea( $db_content ); ?></textarea>
 					<?php endif; ?>
-					<?php if ( $has_file ) : ?>
+					<?php if ( $has_file && $full ) : ?>
 						<div class="shrt-option">
 							<input type="hidden" name="ignore_file_shown" value="1">
 							<input type="checkbox" id="shrt-ignore-file" name="ignore_file" value="1" <?php checked( $ignored ); ?>>
@@ -1914,6 +2071,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 					<?php endif; ?>
 				</section>
 
+				<?php if ( $full ) : ?>
 				<section class="shrt-card">
 					<header class="shrt-card__head">
 						<div class="shrt-card__title">
@@ -2047,6 +2205,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 						</div>
 					</details>
 				</section>
+				<?php endif; ?>
 				</div>
 			</div>
 
@@ -2063,6 +2222,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 					<p class="shrt-output__note" hidden></p>
 				</section>
 
+				<?php if ( $full ) : ?>
 				<section class="shrt-card shrt-files">
 					<header class="shrt-card__head">
 						<h3><?php esc_html_e( 'Files', 'shawesome-robots-txt' ); ?></h3>
@@ -2097,6 +2257,7 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 						</div>
 					<?php endif; ?>
 				</section>
+				<?php endif; ?>
 			</aside>
 		</div>
 
@@ -2108,16 +2269,19 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '' ) {
 	</form>
 	<?php
 	// Outside the editor, as forms cannot be nested; the buttons in the "Files" card send them.
-	$file_forms = array(
+	$file_forms = $full ? array(
 		'write'  => '' !== $override_target || '' !== $physical_target,
 		'import' => $can_import,
 		'delete' => $can_delete,
-	);
+	) : array();
 	foreach ( array_keys( array_filter( $file_forms ) ) as $file_action ) :
 		?>
 		<form id="<?php echo esc_attr( 'shrt-' . $file_action ); ?>" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<?php shawesome_robots_txt_form_fields( $file_action, 'shawesome_robots_txt_' . $file_action . '_' . $site_id ); ?>
 			<input type="hidden" name="site_id" value="<?php echo esc_attr( (string) $site_id ); ?>">
+			<?php if ( $site_admin ) : ?>
+				<input type="hidden" name="site_admin" value="1">
+			<?php endif; ?>
 		</form>
 	<?php endforeach; ?>
 	<?php

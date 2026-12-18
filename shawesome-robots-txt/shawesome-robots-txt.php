@@ -3,7 +3,7 @@
  * Plugin Name:         shawesome robots.txt – Per-Site Rules for Single Sites and Multisite
  * Plugin URI:          https://github.com/shawesome-code/shawesome-robots-txt
  * Description:         Its own robots.txt for a single site or for every site of a multisite network – edited in the admin, or deployed as a file to /wp-content/shawesome-robots-txt/ (e.g. www.example.com → www-example-com.txt), which takes precedence.
- * Version:             1.3.0
+ * Version:             1.4.0
  * Requires at least:   6.4
  * Requires PHP:        7.4
  * Author:              shawesome
@@ -24,7 +24,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SHAWESOME_ROBOTS_TXT_VERSION', '1.3.0' );
+define( 'SHAWESOME_ROBOTS_TXT_VERSION', '1.4.0' );
 define( 'SHAWESOME_ROBOTS_TXT_OPTION', 'shawesome_robots_txt_settings' );
 define( 'SHAWESOME_ROBOTS_TXT_CONTENT_OPTION', 'shawesome_robots_txt_content' );
 define( 'SHAWESOME_ROBOTS_TXT_MODE_OPTION', 'shawesome_robots_txt_mode' );
@@ -543,8 +543,10 @@ function shawesome_robots_txt_is_public( $site_id ) {
  *   robots.txt of their host (see shawesome_robots_txt_path_rules()).
  * - status_hours: how long the status of a robots.txt is kept before it is
  *   checked again (1 to 720 hours).
+ * - site_admins: in a network, administrators of a site may edit the rules
+ *   text of their own site in its admin (off by default).
  *
- * @return array{mode: string, respect_public: bool, path_sites: bool, status_hours: int}
+ * @return array{mode: string, respect_public: bool, path_sites: bool, status_hours: int, site_admins: bool}
  */
 function shawesome_robots_txt_get_settings() {
 	$defaults = array(
@@ -552,6 +554,7 @@ function shawesome_robots_txt_get_settings() {
 		'respect_public' => true,
 		'path_sites'     => true,
 		'status_hours'   => 24,
+		'site_admins'    => false,
 	);
 
 	$settings = wp_parse_args( (array) get_site_option( SHAWESOME_ROBOTS_TXT_OPTION, array() ), $defaults );
@@ -562,6 +565,7 @@ function shawesome_robots_txt_get_settings() {
 	$settings['respect_public'] = (bool) $settings['respect_public'];
 	$settings['path_sites']     = (bool) $settings['path_sites'];
 	$settings['status_hours']   = min( 720, max( 1, (int) $settings['status_hours'] ) );
+	$settings['site_admins']    = (bool) $settings['site_admins'];
 
 	return $settings;
 }

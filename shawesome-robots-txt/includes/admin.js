@@ -440,6 +440,10 @@
 
 	// Badges of the option groups: "rate", "block" (checked = blocked) and "sitemap" (checked = not added).
 	function summaries() {
+		// Site administrators get no options.
+		if ( ! fields.crawl_delay ) {
+			return;
+		}
 		fields.crawl_delay.disabled = ! fields.crawl_delay_on.checked;
 
 		all( '[data-shrt-summary]', form ).forEach( function ( badge ) {
@@ -485,19 +489,23 @@
 
 	form.addEventListener( 'shrt:live', function ( e ) {
 		live = e.detail;
-		download.disabled = null === live;
+		if ( download ) {
+			download.disabled = null === live;
+		}
 		render();
 	} );
 
 	// Download of the live robots.txt, from the text the status check loaded.
 	var download = form.querySelector( '[data-shrt-download]' );
-	download.addEventListener( 'click', function () {
-		var link = document.createElement( 'a' );
-		link.href = URL.createObjectURL( new Blob( [ live ], { type: 'text/plain' } ) );
-		link.download = 'robots.txt';
-		link.click();
-		URL.revokeObjectURL( link.href );
-	} );
+	if ( download ) {
+		download.addEventListener( 'click', function () {
+			var link = document.createElement( 'a' );
+			link.href = URL.createObjectURL( new Blob( [ live ], { type: 'text/plain' } ) );
+			link.download = 'robots.txt';
+			link.click();
+			URL.revokeObjectURL( link.href );
+		} );
+	}
 
 	all( '[data-shrt-view]', form ).forEach( function ( button ) {
 		button.addEventListener( 'click', function () {
