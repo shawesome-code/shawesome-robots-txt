@@ -1,0 +1,5 @@
+# Files kept in the repository but left out of the plugin ZIP and the WordPress.org deploy.
+# Paths relative to the repository root. Used by: zip -r <zip> shawesome-robots-txt -x@.distignore
+# and .github/workflows/deploy.yml.
+shawesome-robots-txt/includes/shawesome-wordpress-admin/README.md
+shawesome-robots-txt/includes/shawesome-wordpress-admin/.gitignore

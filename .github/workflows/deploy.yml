@@ -21,6 +21,9 @@ jobs:
             exit 1
           fi
 
+      - name: Remove files listed in .distignore
+        run: grep -v '^#' .distignore | xargs -r rm -f --
+
       - name: Deploy plugin to WordPress.org
         uses: 10up/action-wordpress-plugin-deploy@stable
         env:
