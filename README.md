@@ -36,14 +36,15 @@ Both plugins change the robots.txt output: Yoast SEO removes the WordPress defau
 - **Blocking** – all crawlers are blocked from all paths, e.g. for a staging site
 - **Exact** – the content is delivered as is, after all SEO plugins have run; sites without a custom robots.txt (no content in the editor and no file) keep the one from WordPress and the SEO plugins
 
-The mode is chosen in the editor. In a network, the default mode is set in the network settings and each site can choose its own in its editor; the robots.txt tab lists all sites with their mode, the source of their robots.txt, the override file name, detected SEO plugins and a status (all crawlers blocked, sitemaps linked, AI training blocked, delivery problems), which is checked from the live robots.txt and kept for a configurable time.
+The mode is chosen in the editor. In a network, the default mode is set in the network settings and each site can choose its own in its editor; the robots.txt tab lists all sites with their mode, the source of their robots.txt, the override file name, detected SEO plugins and a status (all crawlers blocked, sitemaps linked, AI training blocked, delivery problems) from the last check of the live robots.txt. Opening the overview starts no checks and does not switch to the sites: each site reports its state to the site meta when it changes. Checks are started by hand, for one site, the outdated sites or all sites.
 
 ## For developers
 
 - Constant `SHAWESOME_ROBOTS_TXT_DIR` / filter `shawesome_robots_txt_dir` – directory for override files
 - Filter `shawesome_robots_txt_candidate_files` – candidate file paths per domain
 - Filter `shawesome_robots_txt_priority` – priority of the `robots_txt` filter
-- Site options `shawesome_robots_txt_content`, `shawesome_robots_txt_mode`, `shawesome_robots_txt_status`, `shawesome_robots_txt_rules` – content, mode, status and options per site (not autoloaded)
+- Site options `shawesome_robots_txt_content`, `shawesome_robots_txt_mode`, `shawesome_robots_txt_rules` – content, mode and options per site (not autoloaded)
+- Status: option `shawesome_robots_txt_status` on a single site, site meta `shawesome_robots_txt_status` in a network; site meta `shawesome_robots_txt_site` – facts reported by a network site
 
 ## Requirements
 

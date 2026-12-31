@@ -17,11 +17,16 @@
 .shrt-toolbar h2 { margin: 0; font-size: 18px; font-weight: 600; }
 .shrt-toolbar__space { flex: 1; }
 .shrt-chips { display: flex; gap: 6px; flex-wrap: wrap; }
-.shrt-chip { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 12px; border: 1px solid #c3c4c7; background: #fff; color: #50575e; cursor: pointer; white-space: nowrap; }
+.shrt-chip { font: inherit; text-decoration: none; font-size: 12px; padding: 3px 10px; border-radius: 12px; border: 1px solid #c3c4c7; background: #fff; color: #50575e; white-space: nowrap; }
 .shrt-chip span { opacity: .7; }
-.shrt-chip[aria-pressed="true"] { background: #2271b1; border-color: #2271b1; color: #fff; }
+.shrt-chip[aria-current] { background: #2271b1; border-color: #2271b1; color: #fff; }
 .shrt-chip:focus-visible { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #2271b1; outline: 2px solid transparent; }
-.shrt-search { width: 200px; max-width: 100%; }
+.shrt-search { display: flex; gap: 6px; flex-wrap: wrap; }
+.shrt-search input { width: 200px; max-width: 100%; }
+.shrt-batch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 16px; }
+/* WordPress sets a display value for buttons, which would show hidden ones. */
+.shrt-batch .button[hidden] { display: none; }
+.shrt-batch__text { color: #50575e; font-variant-numeric: tabular-nums; }
 .shrt-table-wrap { background: #fff; border: 1px solid #c3c4c7; overflow-x: auto; }
 .shrt-sites { width: 100%; min-width: 680px; border-collapse: collapse; }
 .shrt-sites th { text-align: left; font-weight: 600; padding: 10px 16px; border-bottom: 1px solid #c3c4c7; }
@@ -116,7 +121,8 @@
 .shrt-row p { margin: 4px 0 0; color: #646970; font-size: 12px; text-wrap: pretty; }
 .shrt-row__control { display: flex; align-items: center; gap: 6px; color: #50575e; }
 .shrt-row__control input { width: 64px; }
-.shrt-switch-toggle { appearance: none; -webkit-appearance: none; width: 36px !important; height: 20px !important; margin: 0; border: 0 !important; border-radius: 10px !important; background: #8c8f94; position: relative; cursor: pointer; flex: none; }
+/* With the element name, as the white background of WordPress for checkboxes would win otherwise. */
+input.shrt-switch-toggle { appearance: none; -webkit-appearance: none; width: 36px !important; height: 20px !important; margin: 0; border: 0 !important; border-radius: 10px !important; background: #8c8f94; position: relative; cursor: pointer; flex: none; }
 .shrt-switch-toggle::before { content: "" !important; position: absolute; top: 2px; left: 2px; width: 16px !important; height: 16px !important; margin: 0 !important; border-radius: 50%; background: #fff; transition: left .15s; }
 .shrt-switch-toggle:checked { background: #2271b1; }
 .shrt-switch-toggle:checked::before { left: 18px; }

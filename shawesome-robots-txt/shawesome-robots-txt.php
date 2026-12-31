@@ -3,7 +3,7 @@
  * Plugin Name:         shawesome robots.txt – Per-Site Rules for Single Sites and Multisite
  * Plugin URI:          https://github.com/shawesome-code/shawesome-robots-txt
  * Description:         Its own robots.txt for a single site or for every site of a multisite network – edited in the admin, or deployed as a file to /wp-content/shawesome-robots-txt/ (e.g. www.example.com → www-example-com.txt), which takes precedence.
- * Version:             1.4.0
+ * Version:             1.5.0
  * Requires at least:   6.4
  * Requires PHP:        7.4
  * Author:              shawesome
@@ -24,13 +24,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SHAWESOME_ROBOTS_TXT_VERSION', '1.4.0' );
+define( 'SHAWESOME_ROBOTS_TXT_VERSION', '1.5.0' );
 define( 'SHAWESOME_ROBOTS_TXT_OPTION', 'shawesome_robots_txt_settings' );
 define( 'SHAWESOME_ROBOTS_TXT_CONTENT_OPTION', 'shawesome_robots_txt_content' );
 define( 'SHAWESOME_ROBOTS_TXT_MODE_OPTION', 'shawesome_robots_txt_mode' );
 define( 'SHAWESOME_ROBOTS_TXT_STATUS_OPTION', 'shawesome_robots_txt_status' );
 define( 'SHAWESOME_ROBOTS_TXT_RULES_OPTION', 'shawesome_robots_txt_rules' );
 define( 'SHAWESOME_ROBOTS_TXT_IGNORE_FILE_OPTION', 'shawesome_robots_txt_ignore_file' );
+define( 'SHAWESOME_ROBOTS_TXT_FACTS_META', 'shawesome_robots_txt_site' );
 
 /**
  * Option of a site (the current site on a single site).
@@ -80,19 +81,28 @@ function shawesome_robots_txt_site_mode( $site_id ) {
 }
 
 /**
- * Mode in effect for a site: its own or the default mode.
+ * Mode in effect for a mode chosen for a site: that mode or the default mode.
  *
- * @param int $site_id Site ID (ignored on a single site).
+ * @param string $mode Result of shawesome_robots_txt_site_mode().
  * @return string 'base', 'exact' or 'block'.
  */
-function shawesome_robots_txt_mode( $site_id ) {
-	$mode = shawesome_robots_txt_site_mode( $site_id );
+function shawesome_robots_txt_effective_mode( $mode ) {
 	if ( '' === $mode ) {
 		$settings = shawesome_robots_txt_get_settings();
 		$mode     = $settings['mode'];
 	}
 
 	return $mode;
+}
+
+/**
+ * Mode in effect for a site: its own or the default mode.
+ *
+ * @param int $site_id Site ID (ignored on a single site).
+ * @return string 'base', 'exact' or 'block'.
+ */
+function shawesome_robots_txt_mode( $site_id ) {
+	return shawesome_robots_txt_effective_mode( shawesome_robots_txt_site_mode( $site_id ) );
 }
 
 /**
@@ -866,16 +876,26 @@ function shawesome_robots_txt_filter_added_rules( $output ) {
 }
 
 /**
- * Whether a site is blocked because it is hidden from search engines
- * (setting "respect_public").
+ * Whether a site with the given visibility is blocked because it is hidden
+ * from search engines (setting "respect_public").
+ *
+ * @param bool $is_public Result of shawesome_robots_txt_is_public().
+ * @return bool
+ */
+function shawesome_robots_txt_visibility_blocked( $is_public ) {
+	$settings = shawesome_robots_txt_get_settings();
+
+	return $settings['respect_public'] && ! $is_public;
+}
+
+/**
+ * Whether a site is blocked because it is hidden from search engines.
  *
  * @param int $site_id Site ID (ignored on a single site).
  * @return bool
  */
 function shawesome_robots_txt_hidden_blocked( $site_id ) {
-	$settings = shawesome_robots_txt_get_settings();
-
-	return $settings['respect_public'] && ! shawesome_robots_txt_is_public( $site_id );
+	return shawesome_robots_txt_visibility_blocked( shawesome_robots_txt_is_public( $site_id ) );
 }
 
 /**
@@ -945,6 +965,73 @@ function shawesome_robots_txt_simply_static_urls( $urls ) {
 	return array_values( array_unique( $urls ) );
 }
 add_filter( 'ss_additional_urls', 'shawesome_robots_txt_simply_static_urls' );
+
+/**
+ * SEO plugins that change the robots.txt output, keyed by plugin file.
+ *
+ * @return array<string, string> Plugin file => name.
+ */
+function shawesome_robots_txt_seo_plugins() {
+	return array(
+		'wordpress-seo/wp-seo.php'                        => 'Yoast SEO',
+		'all-in-one-seo-pack/all_in_one_seo_pack.php'     => 'All in One SEO',
+		'all-in-one-seo-pack-pro/all_in_one_seo_pack.php' => 'All in One SEO Pro',
+	);
+}
+
+/**
+ * Facts about the robots.txt of a site, collected with one site switch. They
+ * describe the site only: what they mean also depends on the settings, the
+ * plugins active in the whole network and a physical robots.txt, so this is
+ * evaluated when they are shown.
+ *
+ * - home: home URL, own: whether the site gets its own robots.txt.
+ * - mode: mode chosen for the site, '' for the default mode.
+ * - source: 'file', 'db' or '' (WordPress default).
+ * - file: name of the override file, '' if there is none; file_ignored: whether the site ignores it.
+ * - seo: files of the SEO plugins active on the site itself.
+ * - public: whether the site is visible to search engines.
+ * - hash: checksum of the content and the stored options.
+ *
+ * Source, file and hash stay empty for a site with a path, as the file belongs to its host.
+ *
+ * @param int $site_id Site ID (ignored on a single site).
+ * @return array{home: string, own: bool, mode: string, source: string, file: string, file_ignored: bool, seo: string[], public: bool, hash: string}
+ */
+function shawesome_robots_txt_site_facts( $site_id ) {
+	if ( is_multisite() ) {
+		switch_to_blog( $site_id );
+	}
+
+	$own      = shawesome_robots_txt_serves_own( $site_id );
+	$resolved = $own ? shawesome_robots_txt_resolve( $site_id ) : array(
+		'source'  => null,
+		'content' => null,
+	);
+	$file     = $own ? shawesome_robots_txt_find_file( shawesome_robots_txt_host( $site_id ) ) : null;
+	$facts    = array(
+		// With the scheme of the option: get_home_url() would use the one of the current request.
+		'home'         => get_home_url( $site_id, '', (string) wp_parse_url( (string) get_option( 'home' ), PHP_URL_SCHEME ) ),
+		'own'          => $own,
+		'mode'         => shawesome_robots_txt_site_mode( $site_id ),
+		'source'       => (string) $resolved['source'],
+		'file'         => null === $file ? '' : basename( $file ),
+		'file_ignored' => null !== $file && shawesome_robots_txt_ignores_file( $site_id ),
+		'seo'          => array_values( array_intersect( array_keys( shawesome_robots_txt_seo_plugins() ), (array) get_option( 'active_plugins', array() ) ) ),
+		'public'       => shawesome_robots_txt_is_public( $site_id ),
+		'hash'         => $own ? md5( $resolved['content'] . "\n" . wp_json_encode( shawesome_robots_txt_site_rules( $site_id ) ) ) : '',
+	);
+
+	if ( is_multisite() ) {
+		restore_current_blog();
+	}
+
+	return $facts;
+}
+
+if ( is_multisite() ) {
+	require_once __DIR__ . '/includes/network.php';
+}
 
 if ( is_admin() ) {
 	require_once __DIR__ . '/includes/admin.php';

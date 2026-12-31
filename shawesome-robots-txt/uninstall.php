@@ -26,6 +26,10 @@ if ( ! is_multisite() ) {
 	return;
 }
 
+// Reported facts and status of the sites.
+delete_site_meta_by_key( 'shawesome_robots_txt_site' );
+delete_site_meta_by_key( 'shawesome_robots_txt_status' );
+
 foreach ( get_sites(
 	array(
 		'number' => 0,

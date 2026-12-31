@@ -51,42 +51,24 @@ function shawesome_robots_txt_access( $site_id ) {
 }
 
 /**
- * SEO plugins that change the robots.txt output, keyed by plugin file.
- *
- * @return array<string, string> Plugin file => name.
+ * Sites per page of the network overview.
  */
-function shawesome_robots_txt_seo_plugins() {
-	return array(
-		'wordpress-seo/wp-seo.php'                        => 'Yoast SEO',
-		'all-in-one-seo-pack/all_in_one_seo_pack.php'     => 'All in One SEO',
-		'all-in-one-seo-pack-pro/all_in_one_seo_pack.php' => 'All in One SEO Pro',
-	);
-}
+define( 'SHAWESOME_ROBOTS_TXT_PER_PAGE', 50 );
 
 /**
- * SEO plugins active on a site (network-wide or per site).
+ * SEO plugins active on a site: those of the site and those active in the
+ * whole network.
  *
- * @param int $site_id Site ID (ignored on a single site).
+ * @param array $facts Facts about the site.
  * @return string[] Plugin names.
  */
-function shawesome_robots_txt_active_seo_plugins( $site_id ) {
+function shawesome_robots_txt_active_seo_plugins( $facts ) {
+	$active = $facts['seo'];
 	if ( is_multisite() ) {
-		$active = array_merge(
-			array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ),
-			(array) get_blog_option( $site_id, 'active_plugins', array() )
-		);
-	} else {
-		$active = (array) get_option( 'active_plugins', array() );
+		$active = array_merge( $active, array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
 	}
 
-	$names = array();
-	foreach ( shawesome_robots_txt_seo_plugins() as $file => $name ) {
-		if ( in_array( $file, $active, true ) ) {
-			$names[] = $name;
-		}
-	}
-
-	return $names;
+	return array_values( array_intersect_key( shawesome_robots_txt_seo_plugins(), array_flip( $active ) ) );
 }
 
 /**
@@ -196,6 +178,12 @@ function shawesome_robots_txt_load_page() {
 						'notAdded'     => __( 'Not added', 'shawesome-robots-txt' ),
 						'confirmBlock' => __( 'Make "Blocking" the default mode? All crawlers will be blocked on every site that does not set its own mode, and search engines will drop these sites.', 'shawesome-robots-txt' ),
 						'dirty'        => __( 'Unsaved changes', 'shawesome-robots-txt' ),
+						/* translators: 1: number of checked sites, 2: number of sites to check */
+						'progress'     => __( '%1$s of %2$s sites checked', 'shawesome-robots-txt' ),
+						/* translators: %s: number of failed checks */
+						'failedChecks' => __( 'Failed checks: %s', 'shawesome-robots-txt' ),
+						'complete'     => __( 'Check complete.', 'shawesome-robots-txt' ),
+						'stopped'      => __( 'Check stopped.', 'shawesome-robots-txt' ),
 						'loopback'     => __( 'The server could not request its own robots.txt (loopback request), so the remaining sites were not checked. Some servers block such requests.', 'shawesome-robots-txt' ),
 					),
 				)
@@ -511,20 +499,40 @@ function shawesome_robots_txt_foreign_sitemap_host( $site_id, $urls ) {
  * Results of sitemap checks are kept for sitemaps that are still linked,
  * unless $fresh is set.
  *
- * @param int        $site_id Site ID.
- * @param array|null $fetched Result of shawesome_robots_txt_fetch(), if already requested.
- * @param bool       $fresh   Whether to check all sitemaps again.
- * @return array Status: time, error, redirect, content type, the result of
- *               shawesome_robots_txt_analyze(), not_live, foreign_host and sitemap_checks.
+ * In a network the site reports its facts first. The timestamp is the start
+ * of the check, so a change during the request counts as later than the check.
+ *
+ * @param int  $site_id Site ID.
+ * @param bool $fresh   Whether to check all sitemaps again.
+ * @return array{facts: array, status: array|null, live: string|null, unreachable: bool} Facts about the site, status (time,
+ *               error, redirect, content type, the result of shawesome_robots_txt_analyze(), not_live, foreign_host and
+ *               sitemap_checks), live robots.txt and whether no HTTP response came back. Without a status and without a
+ *               request for a network site that does not get its own robots.txt.
  */
-function shawesome_robots_txt_scan( $site_id, $fetched = null, $fresh = false ) {
-	$fetched = $fetched ? $fetched : shawesome_robots_txt_fetch( $site_id );
+function shawesome_robots_txt_scan( $site_id, $fresh = false ) {
+	$facts = is_multisite() ? shawesome_robots_txt_report( $site_id ) : shawesome_robots_txt_site_facts( $site_id );
+	if ( is_multisite() && ! $facts['own'] ) {
+		return array(
+			'facts'       => $facts,
+			'status'      => null,
+			'live'        => null,
+			'unreachable' => false,
+		);
+	}
+
+	// Both from before the request, so that a change during it counts as later.
+	$time    = time();
+	$effect  = shawesome_robots_txt_settings_effect( $facts );
+	$fetched = shawesome_robots_txt_fetch( $site_id );
 	$status  = array(
-		'time'     => time(),
+		'time'     => $time,
 		'error'    => $fetched['error'],
 		'redirect' => $fetched['redirect'],
 		'type'     => $fetched['type'],
 	);
+	if ( is_multisite() ) {
+		$status['settings'] = $effect;
+	}
 	if ( null !== $fetched['body'] ) {
 		$status += shawesome_robots_txt_analyze( $fetched['body'] );
 
@@ -535,9 +543,14 @@ function shawesome_robots_txt_scan( $site_id, $fetched = null, $fresh = false ) 
 		$status['sitemap_checks'] = array_intersect_key( $checks, array_flip( $status['sitemap_urls'] ) );
 	}
 
-	shawesome_robots_txt_set_site_option( $site_id, SHAWESOME_ROBOTS_TXT_STATUS_OPTION, $status );
+	shawesome_robots_txt_set_status( $site_id, $status );
 
-	return $status;
+	return array(
+		'facts'       => $facts,
+		'status'      => $status,
+		'live'        => $fetched['body'],
+		'unreachable' => $fetched['unreachable'],
+	);
 }
 
 /**
@@ -601,27 +614,167 @@ function shawesome_robots_txt_check_sitemap( $url ) {
 }
 
 /**
- * Stored status of a site, or null if there is none.
+ * Stored status of a site, or null if there is none: site meta in a network,
+ * so that the overview reads all of them at once, an option on a single site.
  *
  * @param int $site_id Site ID.
  * @return array|null
  */
 function shawesome_robots_txt_get_status( $site_id ) {
-	$status = shawesome_robots_txt_get_site_option( $site_id, SHAWESOME_ROBOTS_TXT_STATUS_OPTION, null );
+	$status = is_multisite() ? get_site_meta( $site_id, SHAWESOME_ROBOTS_TXT_STATUS_OPTION, true ) : get_option( SHAWESOME_ROBOTS_TXT_STATUS_OPTION );
 
 	return is_array( $status ) && isset( $status['time'] ) ? $status : null;
 }
 
 /**
- * Whether a stored status is older than the time set in the settings.
+ * Store the status of a site (see shawesome_robots_txt_get_status()).
  *
+ * @param int   $site_id Site ID.
+ * @param array $status  Status.
+ */
+function shawesome_robots_txt_set_status( $site_id, $status ) {
+	if ( ! is_multisite() ) {
+		update_option( SHAWESOME_ROBOTS_TXT_STATUS_OPTION, $status, false );
+		return;
+	}
+
+	update_site_meta( $site_id, SHAWESOME_ROBOTS_TXT_STATUS_OPTION, wp_slash( $status ) );
+	// Up to 1.4.0 the status was an option of the site.
+	delete_blog_option( $site_id, SHAWESOME_ROBOTS_TXT_STATUS_OPTION );
+}
+
+/**
+ * What the network settings mean for a site. Stored with each check, so that
+ * a change of the settings marks the sites it affects, and only those, as
+ * changed. Turning the rules for sites with a path on or off affects every
+ * site that is not blocked, as only a request shows whether it gets any.
+ *
+ * @param array $facts Facts about the site.
+ * @return string Mode in effect, with "+paths" if the rules for sites with a path are added.
+ */
+function shawesome_robots_txt_settings_effect( $facts ) {
+	$settings = shawesome_robots_txt_get_settings();
+	$mode     = shawesome_robots_txt_visibility_blocked( $facts['public'] ) ? 'block' : shawesome_robots_txt_effective_mode( $facts['mode'] );
+
+	return 'block' !== $mode && $settings['path_sites'] ? $mode . '+paths' : $mode;
+}
+
+/**
+ * Whether a site, or the effect of the network settings on it, has changed
+ * since its last check. Only known in a network.
+ *
+ * @param array      $facts  Facts about the site.
  * @param array|null $status Status.
  * @return bool
  */
-function shawesome_robots_txt_status_outdated( $status ) {
-	$settings = shawesome_robots_txt_get_settings();
+function shawesome_robots_txt_changed_since( $facts, $status ) {
+	if ( ! $status ) {
+		return false;
+	}
 
-	return ! $status || $status['time'] + $settings['status_hours'] * HOUR_IN_SECONDS < time();
+	return ( ! empty( $facts['changed'] ) && $facts['changed'] > $status['time'] )
+		|| ( isset( $status['settings'] ) && shawesome_robots_txt_settings_effect( $facts ) !== $status['settings'] );
+}
+
+/**
+ * What a check of outdated sites has to do for a network site.
+ *
+ * @param array $site Site as returned by shawesome_robots_txt_network_sites().
+ * @return string 'site': never checked, changed since the check or older than the time in the settings; 'sitemaps': only
+ *                sitemaps are left; '' if the site is up to date.
+ */
+function shawesome_robots_txt_outdated( $site ) {
+	if ( ! $site['reported'] ) {
+		return 'site';
+	}
+	if ( ! $site['facts']['own'] ) {
+		return '';
+	}
+
+	$settings = shawesome_robots_txt_get_settings();
+	$status   = $site['status'];
+	if ( ! $status || $status['time'] + $settings['status_hours'] * HOUR_IN_SECONDS < time() || shawesome_robots_txt_changed_since( $site['facts'], $status ) ) {
+		return 'site';
+	}
+
+	return shawesome_robots_txt_pending_sitemaps( $status ) ? 'sitemaps' : '';
+}
+
+/**
+ * Network site with everything the overview shows, evaluated from the stored
+ * facts and the stored status, without switching to the site.
+ *
+ * A site that has not reported yet (after the update to this version) shows
+ * its address in the network and counts as not checked.
+ *
+ * @param WP_Site $site Site.
+ * @return array{id: int, reported: bool, facts: array, status: array|null, items: array, level: string, host: string, label: string, listed: bool}
+ *               level: 'error', 'warn', 'unchecked' or 'ok'; listed: whether a site with a path gets a Sitemap line (otherwise a Disallow line).
+ */
+function shawesome_robots_txt_network_site( $site ) {
+	$site_id  = (int) $site->blog_id;
+	$facts    = shawesome_robots_txt_stored_facts( $site_id );
+	$reported = null !== $facts;
+	if ( ! $reported ) {
+		$facts = array(
+			'home'         => set_url_scheme( 'http://' . $site->domain . untrailingslashit( $site->path ) ),
+			'own'          => '/' === $site->path,
+			'mode'         => '',
+			'source'       => '',
+			'file'         => '',
+			'file_ignored' => false,
+			'seo'          => array(),
+			'public'       => '1' === (string) $site->public,
+			'hash'         => '',
+			'changed'      => 0,
+		);
+	}
+
+	$own    = $facts['own'];
+	$status = $own ? shawesome_robots_txt_get_status( $site_id ) : null;
+	$items  = $own || ! $reported ? shawesome_robots_txt_status_items( $facts, $status ) : shawesome_robots_txt_hidden_items( $facts );
+	$host   = strtolower( (string) wp_parse_url( $facts['home'], PHP_URL_HOST ) );
+
+	return array(
+		'id'       => $site_id,
+		'reported' => $reported,
+		'facts'    => $facts,
+		'status'   => $status,
+		'items'    => $items,
+		'level'    => $reported && ( ! $own || $status ) ? shawesome_robots_txt_status_level( $items ) : 'unchecked',
+		'host'     => $host,
+		'label'    => untrailingslashit( $host . wp_parse_url( $facts['home'], PHP_URL_PATH ) ),
+		'listed'   => '1' === (string) $site->public,
+	);
+}
+
+/**
+ * All sites of the network. The number of queries does not depend on the
+ * number of sites: get_sites() loads the site meta of all of them at once.
+ *
+ * @return array[] Sites as returned by shawesome_robots_txt_network_site().
+ */
+function shawesome_robots_txt_network_sites() {
+	return array_map(
+		'shawesome_robots_txt_network_site',
+		get_sites(
+			array(
+				'number'  => 0,
+				'deleted' => 0,
+			)
+		)
+	);
+}
+
+/**
+ * Status item of a site that is hidden from search engines. For a site with a
+ * path, whose robots.txt is served by its host, it is the only one.
+ *
+ * @param array $facts Facts about the site.
+ * @return array<int, array{0: string, 1: string}> One item as in shawesome_robots_txt_status_items(), empty if the site is visible.
+ */
+function shawesome_robots_txt_hidden_items( $facts ) {
+	return shawesome_robots_txt_visibility_blocked( $facts['public'] ) ? array( array( 'warn', esc_html__( 'Hidden from search engines', 'shawesome-robots-txt' ) ) ) : array();
 }
 
 /**
@@ -630,19 +783,20 @@ function shawesome_robots_txt_status_outdated( $status ) {
  * that must not be missed are marked; the start page of the shared admin
  * shows them next to the problems.
  *
- * @param int        $site_id Site ID.
- * @param array|null $status  Status.
+ * @param array      $facts  Facts about the site.
+ * @param array|null $status Status.
  * @return array<int, array{0: string, 1: string, 2?: bool}> Type, escaped text and whether the warning is important.
  */
-function shawesome_robots_txt_status_items( $site_id, $status ) {
-	$settings = shawesome_robots_txt_get_settings();
-	$items    = array();
+function shawesome_robots_txt_status_items( $facts, $status ) {
+	$hidden = shawesome_robots_txt_hidden_items( $facts );
+	$items  = array();
 
 	if ( shawesome_robots_txt_has_physical() ) {
 		$items[] = array( 'warn', esc_html__( 'Physical robots.txt in the web root is delivered', 'shawesome-robots-txt' ), true );
 	}
-	if ( $settings['respect_public'] && ! shawesome_robots_txt_is_public( $site_id ) ) {
-		$items[] = array( 'warn', esc_html__( 'Hidden from search engines', 'shawesome-robots-txt' ) );
+	$items = array_merge( $items, $hidden );
+	if ( shawesome_robots_txt_changed_since( $facts, $status ) ) {
+		$items[] = array( 'neutral', esc_html__( 'Changed since last check', 'shawesome-robots-txt' ) );
 	}
 
 	if ( ! $status ) {
@@ -664,7 +818,7 @@ function shawesome_robots_txt_status_items( $site_id, $status ) {
 			$items[] = array( 'warn', esc_html( sprintf( __( 'Not delivered as text/plain (%s)', 'shawesome-robots-txt' ), $status['type'] ) ) );
 		}
 
-		if ( $status['all_blocked'] && ( 'block' === shawesome_robots_txt_mode( $site_id ) || shawesome_robots_txt_hidden_blocked( $site_id ) ) ) {
+		if ( $status['all_blocked'] && ( $hidden || 'block' === shawesome_robots_txt_effective_mode( $facts['mode'] ) ) ) {
 			$items[] = array( 'warn', esc_html__( 'All crawlers blocked ("Blocking")', 'shawesome-robots-txt' ), true );
 		} elseif ( $status['all_blocked'] ) {
 			$items[] = array( 'bad', esc_html__( 'All crawlers blocked', 'shawesome-robots-txt' ) );
@@ -785,13 +939,7 @@ function shawesome_robots_txt_admin_status( $cards ) {
 	}
 
 	$link     = array( is_multisite() ? __( 'Show sites', 'shawesome-robots-txt' ) : __( 'Open editor', 'shawesome-robots-txt' ), shawesome_robots_txt_page_url() );
-	$sites    = is_multisite() ? get_sites(
-		array(
-			'number'  => 0,
-			'deleted' => 0,
-			'fields'  => 'ids',
-		)
-	) : array( get_current_blog_id() );
+	$sites    = array();
 	$facts    = array();
 	$warnings = array();
 	$oldest   = null;
@@ -801,16 +949,25 @@ function shawesome_robots_txt_admin_status( $cards ) {
 	$problems = 0;
 	$notes    = array();
 
-	foreach ( $sites as $site_id ) {
-		$site_id = (int) $site_id;
-		if ( ! shawesome_robots_txt_serves_own( $site_id ) ) {
+	if ( is_multisite() ) {
+		$sites = shawesome_robots_txt_network_sites();
+	} else {
+		$site    = array(
+			'facts'  => shawesome_robots_txt_site_facts( get_current_blog_id() ),
+			'status' => shawesome_robots_txt_get_status( get_current_blog_id() ),
+		);
+		$sites[] = $site + array( 'items' => shawesome_robots_txt_status_items( $site['facts'], $site['status'] ) );
+	}
+
+	foreach ( $sites as $site ) {
+		if ( ! $site['facts']['own'] ) {
 			continue;
 		}
 
-		$status = shawesome_robots_txt_get_status( $site_id );
-		$items  = shawesome_robots_txt_status_items( $site_id, $status );
+		$status = $site['status'];
+		$items  = $site['items'];
 		++$own;
-		$files    += 'file' === shawesome_robots_txt_resolve( $site_id )['source'] ? 1 : 0;
+		$files    += 'file' === $site['facts']['source'] ? 1 : 0;
 		$problems += 'error' === shawesome_robots_txt_status_level( $items ) ? 1 : 0;
 		$checked   = $checked && null !== $status;
 		$oldest    = $status && ( null === $oldest || $status['time'] < $oldest ) ? $status['time'] : $oldest;
@@ -844,15 +1001,14 @@ function shawesome_robots_txt_admin_status( $cards ) {
 			$warnings[] = array( __( 'Physical robots.txt in the web root is delivered', 'shawesome-robots-txt' ), $link[0], $link[1] );
 		}
 	} elseif ( $own ) {
-		$site_id = get_current_blog_id();
-		$status  = shawesome_robots_txt_get_status( $site_id );
+		$status  = $sites[0]['status'];
 		$sources = array(
 			'file' => __( 'Override file', 'shawesome-robots-txt' ),
 			'db'   => __( 'Your rules', 'shawesome-robots-txt' ),
 			''     => __( 'WordPress default', 'shawesome-robots-txt' ),
 		);
-		$source  = shawesome_robots_txt_has_physical() ? __( 'Physical robots.txt', 'shawesome-robots-txt' ) : $sources[ (string) shawesome_robots_txt_resolve( $site_id )['source'] ];
-		$facts[] = array( __( 'Mode', 'shawesome-robots-txt' ), shawesome_robots_txt_mode_label( shawesome_robots_txt_mode( $site_id ) ) );
+		$source  = shawesome_robots_txt_has_physical() ? __( 'Physical robots.txt', 'shawesome-robots-txt' ) : $sources[ $sites[0]['facts']['source'] ];
+		$facts[] = array( __( 'Mode', 'shawesome-robots-txt' ), shawesome_robots_txt_mode_label( shawesome_robots_txt_effective_mode( $sites[0]['facts']['mode'] ) ) );
 		$facts[] = array( __( 'Source', 'shawesome-robots-txt' ), $source );
 		if ( $status && isset( $status['ai_total'] ) ) {
 			if ( $status['ai_blocked'] === $status['ai_total'] ) {
@@ -915,28 +1071,56 @@ function shawesome_robots_txt_status_html( $items, $status, $format = 'lines' ) 
 }
 
 /**
- * AJAX: check the robots.txt of a site and return its status HTML.
+ * Send the result of an AJAX check: the status as badges for the editor, the
+ * row of the site for the overview if it is visible there ("format").
+ *
+ * @param int        $site_id Site ID.
+ * @param string     $access  Result of shawesome_robots_txt_check_access().
+ * @param array      $facts   Facts about the site.
+ * @param array|null $status  Status.
+ * @param array      $data    Further values for the script.
+ */
+function shawesome_robots_txt_send_status( $site_id, $access, $facts, $status, $data = array() ) {
+	$format = isset( $_POST['format'] ) ? sanitize_key( wp_unslash( $_POST['format'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by the caller.
+
+	if ( 'pills' === $format ) {
+		$data['html'] = shawesome_robots_txt_status_html( shawesome_robots_txt_status_items( $facts, $status ), $status, 'pills' );
+	} elseif ( is_multisite() && 'all' === $access ) {
+		$site          = shawesome_robots_txt_network_site( get_site( $site_id ) );
+		$data['level'] = $site['level'];
+		if ( 'row' === $format ) {
+			ob_start();
+			shawesome_robots_txt_render_site( $site );
+			$data['html'] = ob_get_clean();
+		}
+	}
+
+	// Sitemaps still to check; the script queues them.
+	$data['sitemaps'] = count( shawesome_robots_txt_pending_sitemaps( $status ) );
+
+	wp_send_json_success( $data );
+}
+
+/**
+ * AJAX: check the robots.txt of a site and return its status.
  */
 function shawesome_robots_txt_ajax_scan() {
 	check_ajax_referer( 'shawesome_robots_txt_scan' );
 
 	$site_id = shawesome_robots_txt_posted_site_id();
-	shawesome_robots_txt_check_access( $site_id );
-	$format  = isset( $_POST['format'] ) && 'pills' === $_POST['format'] ? 'pills' : 'lines';
-	$fetched = shawesome_robots_txt_fetch( $site_id );
-	$status  = shawesome_robots_txt_scan( $site_id, $fetched, ! empty( $_POST['fresh'] ) );
-	$items   = shawesome_robots_txt_status_items( $site_id, $status );
+	$access  = shawesome_robots_txt_check_access( $site_id );
+	$result  = shawesome_robots_txt_scan( $site_id, ! empty( $_POST['fresh'] ) );
 
-	wp_send_json_success(
+	shawesome_robots_txt_send_status(
+		$site_id,
+		$access,
+		$result['facts'],
+		$result['status'],
 		array(
-			'html'        => shawesome_robots_txt_status_html( $items, $status, $format ),
-			'level'       => shawesome_robots_txt_status_level( $items ),
 			// The live robots.txt for the editor; null if it could not be loaded.
-			'live'        => $fetched['body'],
+			'live'        => $result['live'],
 			// No response at all: the script stops checking further sites (loopback requests are probably blocked).
-			'unreachable' => $fetched['unreachable'],
-			// Sitemaps still to check; the script queues them.
-			'sitemaps'    => count( shawesome_robots_txt_pending_sitemaps( $status ) ),
+			'unreachable' => $result['unreachable'],
 		)
 	);
 }
@@ -944,16 +1128,15 @@ add_action( 'wp_ajax_shawesome_robots_txt_scan', 'shawesome_robots_txt_ajax_scan
 
 /**
  * AJAX: check the next sitemap of a site without a current result and return
- * the status HTML. The URL comes from the stored status, never from the
- * request. The script calls it again while sitemaps are left, one request
- * per site at a time.
+ * the status. The URL comes from the stored status, never from the request.
+ * The script calls it again while sitemaps are left, one request per site at
+ * a time.
  */
 function shawesome_robots_txt_ajax_sitemap() {
 	check_ajax_referer( 'shawesome_robots_txt_scan' );
 
 	$site_id = shawesome_robots_txt_posted_site_id();
-	shawesome_robots_txt_check_access( $site_id );
-	$format  = isset( $_POST['format'] ) && 'pills' === $_POST['format'] ? 'pills' : 'lines';
+	$access  = shawesome_robots_txt_check_access( $site_id );
 	$status  = shawesome_robots_txt_get_status( $site_id );
 	$pending = shawesome_robots_txt_pending_sitemaps( $status );
 
@@ -962,18 +1145,10 @@ function shawesome_robots_txt_ajax_sitemap() {
 			'error' => shawesome_robots_txt_check_sitemap( $pending[0] ),
 			'time'  => time(),
 		);
-		shawesome_robots_txt_set_site_option( $site_id, SHAWESOME_ROBOTS_TXT_STATUS_OPTION, $status );
+		shawesome_robots_txt_set_status( $site_id, $status );
 	}
 
-	$items = shawesome_robots_txt_status_items( $site_id, $status );
-
-	wp_send_json_success(
-		array(
-			'html'     => shawesome_robots_txt_status_html( $items, $status, $format ),
-			'level'    => shawesome_robots_txt_status_level( $items ),
-			'sitemaps' => max( 0, count( $pending ) - 1 ),
-		)
-	);
+	shawesome_robots_txt_send_status( $site_id, $access, shawesome_robots_txt_site_facts( $site_id ), $status );
 }
 add_action( 'wp_ajax_shawesome_robots_txt_sitemap', 'shawesome_robots_txt_ajax_sitemap' );
 
@@ -1248,6 +1423,17 @@ function shawesome_robots_txt_ajax_preview() {
 add_action( 'wp_ajax_shawesome_robots_txt_preview', 'shawesome_robots_txt_ajax_preview' );
 
 /**
+ * Report a network site after a change of its override file, which no hook notices.
+ *
+ * @param int $site_id Site ID.
+ */
+function shawesome_robots_txt_report_files( $site_id ) {
+	if ( is_multisite() ) {
+		shawesome_robots_txt_report( $site_id );
+	}
+}
+
+/**
  * Copy a site's override file into the database.
  */
 function shawesome_robots_txt_import_file() {
@@ -1264,6 +1450,7 @@ function shawesome_robots_txt_import_file() {
 	}
 
 	shawesome_robots_txt_set_db_content( $site_id, $content );
+	shawesome_robots_txt_report_files( $site_id );
 	shawesome_robots_txt_redirect_to_site( $site_id, 'imported' );
 }
 add_action( 'admin_post_shawesome_robots_txt_import', 'shawesome_robots_txt_import_file' );
@@ -1432,6 +1619,7 @@ function shawesome_robots_txt_write_file() {
 	if ( ! $physical ) {
 		// The new file is meant to be delivered.
 		shawesome_robots_txt_set_site_option( $site_id, SHAWESOME_ROBOTS_TXT_IGNORE_FILE_OPTION, '' );
+		shawesome_robots_txt_report_files( $site_id );
 	}
 	shawesome_robots_txt_redirect_to_site( $site_id, $physical ? 'physical-written' : 'override-written' );
 }
@@ -1454,6 +1642,7 @@ function shawesome_robots_txt_delete_file() {
 		shawesome_robots_txt_redirect_to_site( $site_id, 'delete-failed' );
 	}
 
+	shawesome_robots_txt_report_files( $site_id );
 	shawesome_robots_txt_redirect_to_site( $site_id, 'deleted' );
 }
 add_action( 'admin_post_shawesome_robots_txt_delete', 'shawesome_robots_txt_delete_file' );
@@ -1503,10 +1692,11 @@ function shawesome_robots_txt_render_page() {
 	} elseif ( $site ) {
 		shawesome_robots_txt_render_editor( (int) $site->blog_id, $updated );
 	} else {
-		shawesome_robots_txt_render_warnings();
+		$sites = is_multisite() ? shawesome_robots_txt_network_sites() : null;
+		shawesome_robots_txt_render_warnings( $sites );
 
-		if ( is_multisite() ) {
-			shawesome_robots_txt_render_sites();
+		if ( null !== $sites ) {
+			shawesome_robots_txt_render_sites( $sites );
 		} else {
 			shawesome_robots_txt_render_editor( get_current_blog_id(), $updated );
 		}
@@ -1615,8 +1805,10 @@ function shawesome_robots_txt_render_result( $updated, $renamed ) {
 /**
  * Render warnings about the installation: a physical robots.txt, a single
  * site with a path in its home URL, SEO plugins in "Base" mode.
+ *
+ * @param array[]|null $sites Sites of the network (shawesome_robots_txt_network_sites()), null on a single site.
  */
-function shawesome_robots_txt_render_warnings() {
+function shawesome_robots_txt_render_warnings( $sites = null ) {
 	if ( ! is_multisite() && ! shawesome_robots_txt_serves_own( get_current_blog_id() ) ) {
 		shawesome_robots_txt_notice(
 			sprintf(
@@ -1631,16 +1823,10 @@ function shawesome_robots_txt_render_warnings() {
 
 	shawesome_robots_txt_render_physical();
 
-	$sites = is_multisite() ? get_sites(
-		array(
-			'number'  => 0,
-			'deleted' => 0,
-			'fields'  => 'ids',
-		)
-	) : array( get_current_blog_id() );
+	$sites = null === $sites ? array( array( 'facts' => shawesome_robots_txt_site_facts( get_current_blog_id() ) ) ) : $sites;
 	$count = 0;
-	foreach ( $sites as $site_id ) {
-		if ( 'base' === shawesome_robots_txt_mode( (int) $site_id ) && shawesome_robots_txt_active_seo_plugins( (int) $site_id ) ) {
+	foreach ( $sites as $site ) {
+		if ( 'base' === shawesome_robots_txt_effective_mode( $site['facts']['mode'] ) && shawesome_robots_txt_active_seo_plugins( $site['facts'] ) ) {
 			++$count;
 		}
 	}
@@ -1706,22 +1892,19 @@ function shawesome_robots_txt_render_physical() {
 
 /**
  * Number of sites that follow the default mode, out of all sites that serve
- * their own robots.txt (only for those the mode matters).
+ * their own robots.txt (only for those the mode matters). Sites that have not
+ * reported yet count as following the default mode.
  *
- * @return array{0: int, 1: int} Sites following the default mode, sites that serve their own robots.txt.
+ * @return array{0: int, 1: int, 2: int} Sites following the default mode, sites that serve their own robots.txt, sites
+ *                                       among them that have not reported yet.
  */
 function shawesome_robots_txt_default_mode_sites() {
-	$counts = array( 0, 0 );
-	foreach ( get_sites(
-		array(
-			'number'  => 0,
-			'deleted' => 0,
-			'fields'  => 'ids',
-		)
-	) as $site_id ) {
-		if ( shawesome_robots_txt_serves_own( (int) $site_id ) ) {
-			$counts[0] += '' === shawesome_robots_txt_site_mode( (int) $site_id ) ? 1 : 0;
+	$counts = array( 0, 0, 0 );
+	foreach ( shawesome_robots_txt_network_sites() as $site ) {
+		if ( $site['facts']['own'] ) {
+			$counts[0] += '' === $site['facts']['mode'] ? 1 : 0;
 			++$counts[1];
+			$counts[2] += $site['reported'] ? 0 : 1;
 		}
 	}
 
@@ -1782,6 +1965,10 @@ function shawesome_robots_txt_render_settings( $updated = '' ) {
 						<?php esc_html_e( 'Used by every site that does not set its own mode in the editor.', 'shawesome-robots-txt' ); ?>
 						<?php /* translators: 1: number of sites following the default mode, 2: number of sites that serve their own robots.txt */ ?>
 						<?php echo esc_html( sprintf( _n( 'Used by %1$s of %2$s site.', 'Used by %1$s of %2$s sites.', $sites[1], 'shawesome-robots-txt' ), number_format_i18n( $sites[0] ), number_format_i18n( $sites[1] ) ) ); ?>
+						<?php if ( $sites[2] ) : ?>
+							<?php /* translators: %s: number of sites */ ?>
+							<?php echo esc_html( sprintf( _n( '%s of them has not been checked yet; its mode is assumed to be the default.', '%s of them have not been checked yet; their mode is assumed to be the default.', $sites[2], 'shawesome-robots-txt' ), number_format_i18n( $sites[2] ) ) ); ?>
+						<?php endif; ?>
 					</span>
 				</div>
 			</header>
@@ -1841,8 +2028,8 @@ function shawesome_robots_txt_render_settings( $updated = '' ) {
 			<?php endif; ?>
 			<div class="shrt-row">
 				<div>
-					<label for="shrt-status-hours" class="shrt-row__title"><?php esc_html_e( 'Re-check status after', 'shawesome-robots-txt' ); ?></label>
-					<p><?php esc_html_e( 'Sitemaps, blocked crawlers and AI training are checked again when the overview is opened after this time. "Check again" works at any time.', 'shawesome-robots-txt' ); ?></p>
+					<label for="shrt-status-hours" class="shrt-row__title"><?php echo esc_html( is_multisite() ? __( 'Status outdated after', 'shawesome-robots-txt' ) : __( 'Re-check status after', 'shawesome-robots-txt' ) ); ?></label>
+					<p><?php echo esc_html( is_multisite() ? __( 'After this time, the overview counts the status of a site as outdated. "Check outdated sites" checks these sites again; nothing is checked automatically.', 'shawesome-robots-txt' ) : __( 'Sitemaps, blocked crawlers and AI training are checked again when the overview is opened after this time. "Check again" works at any time.', 'shawesome-robots-txt' ) ); ?></p>
 				</div>
 				<span class="shrt-row__control">
 					<input type="number" id="shrt-status-hours" name="status_hours" min="1" max="720" step="1" class="small-text" value="<?php echo esc_attr( (string) $settings['status_hours'] ); ?>">
@@ -1887,7 +2074,8 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '', $site_admi
 	$ignored  = $has_file && 'file' !== $resolved['source'];
 	$settings = shawesome_robots_txt_get_settings();
 	$mode     = shawesome_robots_txt_mode( $site_id );
-	$seo      = shawesome_robots_txt_active_seo_plugins( $site_id );
+	$facts    = shawesome_robots_txt_site_facts( $site_id );
+	$seo      = shawesome_robots_txt_active_seo_plugins( $facts );
 	$hidden   = shawesome_robots_txt_hidden_blocked( $site_id );
 	// The live robots.txt is loaded by the script, so the page does not wait for it.
 	$status = shawesome_robots_txt_get_status( $site_id );
@@ -1990,8 +2178,8 @@ function shawesome_robots_txt_render_editor( $site_id, $updated = '', $site_admi
 				<h2><?php echo esc_html( shawesome_robots_txt_host( $site_id ) ); ?></h2>
 			</div>
 			<div class="shrt-head__actions">
-				<div class="shrt-head__status" data-shrt-status="<?php echo esc_attr( (string) $site_id ); ?>" data-host="<?php echo esc_attr( shawesome_robots_txt_host( $site_id ) ); ?>" data-format="pills" data-outdated>
-					<?php echo shawesome_robots_txt_status_html( shawesome_robots_txt_status_items( $site_id, $status ), $status, 'pills' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in shawesome_robots_txt_status_html(). ?>
+				<div class="shrt-head__status" data-shrt-status="<?php echo esc_attr( (string) $site_id ); ?>" data-shrt-format="pills">
+					<?php echo shawesome_robots_txt_status_html( shawesome_robots_txt_status_items( $facts, $status ), $status, 'pills' ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in shawesome_robots_txt_status_html(). ?>
 				</div>
 				<a class="button" href="<?php echo esc_url( get_home_url( $site_id, 'robots.txt' ) ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Open live robots.txt', 'shawesome-robots-txt' ); ?> <span aria-hidden="true">&#8599;</span><span class="screen-reader-text"><?php esc_html_e( '(opens in a new tab)', 'shawesome-robots-txt' ); ?></span></a>
 			</div>
@@ -2394,77 +2582,131 @@ function shawesome_robots_txt_render_served_by( $site_id ) {
 }
 
 /**
- * Render the overview of all sites of the network: filters by status, a
- * search, and a table sorted by status (errors first).
+ * Labels of the levels a site can have, in the order of the overview.
+ *
+ * @return array<string, string> Level => label.
  */
-function shawesome_robots_txt_render_sites() {
-	$settings  = shawesome_robots_txt_get_settings();
-	$check_all = isset( $_GET['check'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- only triggers the check in the browser.
-	$rows      = array();
-	$counts    = array(
-		'all'   => 0,
-		'error' => 0,
-		'warn'  => 0,
-		'ok'    => 0,
+function shawesome_robots_txt_levels() {
+	return array(
+		'error'     => __( 'Errors', 'shawesome-robots-txt' ),
+		'warn'      => __( 'Warnings', 'shawesome-robots-txt' ),
+		'unchecked' => __( 'Not checked', 'shawesome-robots-txt' ),
+		'ok'        => __( 'OK', 'shawesome-robots-txt' ),
 	);
+}
 
-	foreach ( get_sites(
-		array(
-			'number'  => 0,
-			'deleted' => 0,
-		)
-	) as $site ) {
-		$site_id = (int) $site->blog_id;
-		$own     = shawesome_robots_txt_serves_own( $site_id );
-		$status  = $own ? shawesome_robots_txt_get_status( $site_id ) : null;
-		$items   = $own ? shawesome_robots_txt_status_items( $site_id, $status ) : array();
-		$level   = $own ? shawesome_robots_txt_status_level( $items ) : 'ok';
-		$rows[]  = array(
-			'id'     => $site_id,
-			'own'    => $own,
-			'status' => $status,
-			'items'  => $items,
-			'level'  => $level,
-			'host'   => shawesome_robots_txt_host( $site_id ),
-			'label'  => untrailingslashit( shawesome_robots_txt_host( $site_id ) . wp_parse_url( get_home_url( $site_id ), PHP_URL_PATH ) ),
-			'public' => '1' === (string) $site->public,
+/**
+ * Sites for the batch check in the browser, the oldest check first. The site
+ * the admin is open on comes before them: if the server cannot request its
+ * own robots.txt, the script stops after it.
+ *
+ * @param array[] $sites Result of shawesome_robots_txt_network_sites().
+ * @return array<int, array{id: int, level: string, time: int, todo: string, main: bool}>
+ */
+function shawesome_robots_txt_batch( $sites ) {
+	$host  = strtolower( (string) wp_parse_url( network_admin_url(), PHP_URL_HOST ) );
+	$batch = array();
+	foreach ( $sites as $site ) {
+		$batch[] = array(
+			'id'    => $site['id'],
+			'level' => $site['level'],
+			'time'  => $site['status'] ? $site['status']['time'] : 0,
+			'todo'  => shawesome_robots_txt_outdated( $site ),
+			'main'  => $site['facts']['own'] && $host === $site['host'],
 		);
-		++$counts['all'];
-		++$counts[ $level ];
 	}
 
-	// Errors first, then warnings, then the rest; the order of the network otherwise.
-	$order = array(
-		'error' => 0,
-		'warn'  => 1,
-		'ok'    => 2,
-	);
-	uasort(
-		$rows,
-		function ( $a, $b ) use ( $order ) {
-			return $order[ $a['level'] ] - $order[ $b['level'] ];
+	return $batch;
+}
+
+/**
+ * Render the overview of all sites of the network: filters by status, a
+ * search, the batch check and a table sorted by status (errors first), all
+ * from stored data. Nothing is requested until the user starts a check.
+ *
+ * @param array[] $sites Result of shawesome_robots_txt_network_sites().
+ */
+function shawesome_robots_txt_render_sites( $sites ) {
+	// phpcs:disable WordPress.Security.NonceVerification.Recommended -- display only; "check" only starts the check in the browser.
+	$levels    = shawesome_robots_txt_levels();
+	$filter    = isset( $_GET['status'] ) ? sanitize_key( wp_unslash( $_GET['status'] ) ) : '';
+	$filter    = isset( $levels[ $filter ] ) ? $filter : '';
+	$search    = isset( $_GET['s'] ) ? sanitize_text_field( wp_unslash( $_GET['s'] ) ) : '';
+	$paged     = isset( $_GET['paged'] ) && is_scalar( $_GET['paged'] ) ? (int) $_GET['paged'] : 1;
+	$check_all = isset( $_GET['check'] );
+	// phpcs:enable
+
+	$batch    = shawesome_robots_txt_batch( $sites );
+	$outdated = count( array_filter( wp_list_pluck( $batch, 'todo' ) ) );
+	$counts   = array_merge( array_fill_keys( array_keys( $levels ), 0 ), array_count_values( wp_list_pluck( $sites, 'level' ) ) );
+
+	$rows = array_filter(
+		$sites,
+		function ( $site ) use ( $filter, $search ) {
+			return ( '' === $filter || $site['level'] === $filter ) && ( '' === $search || false !== stripos( $site['label'], $search ) );
 		}
 	);
 
-	$filters = array(
-		'all'   => __( 'All', 'shawesome-robots-txt' ),
-		'error' => __( 'Errors', 'shawesome-robots-txt' ),
-		'warn'  => __( 'Warnings', 'shawesome-robots-txt' ),
-		'ok'    => __( 'OK', 'shawesome-robots-txt' ),
+	// By level; the order of the network otherwise (sorting is not stable before PHP 8.0).
+	$order = array_flip( array_keys( $levels ) );
+	usort(
+		$rows,
+		function ( $a, $b ) use ( $order ) {
+			return array( $order[ $a['level'] ], $a['id'] ) <=> array( $order[ $b['level'] ], $b['id'] );
+		}
+	);
+
+	$total = count( $rows );
+	$pages = max( 1, (int) ceil( $total / SHAWESOME_ROBOTS_TXT_PER_PAGE ) );
+	$paged = min( $pages, max( 1, $paged ) );
+	$rows  = array_slice( $rows, ( $paged - 1 ) * SHAWESOME_ROBOTS_TXT_PER_PAGE, SHAWESOME_ROBOTS_TXT_PER_PAGE );
+	$args  = array(
+		// False leaves an argument out.
+		'status' => '' === $filter ? false : $filter,
+		's'      => '' === $search ? false : rawurlencode( $search ),
 	);
 	?>
 	<div class="shrt-toolbar">
 		<h2><?php esc_html_e( 'Sites', 'shawesome-robots-txt' ); ?></h2>
-		<div class="shrt-chips" role="group" aria-label="<?php esc_attr_e( 'Filter sites by status', 'shawesome-robots-txt' ); ?>">
-			<?php foreach ( $filters as $key => $label ) : ?>
-				<button type="button" class="shrt-chip" data-shrt-filter="<?php echo esc_attr( $key ); ?>" aria-pressed="<?php echo 'all' === $key ? 'true' : 'false'; ?>"><?php echo esc_html( $label ); ?> <span data-shrt-count="<?php echo esc_attr( $key ); ?>"><?php echo esc_html( (string) $counts[ $key ] ); ?></span></button>
+		<nav class="shrt-chips" aria-label="<?php esc_attr_e( 'Filter sites by status', 'shawesome-robots-txt' ); ?>">
+			<?php foreach ( array( '' => __( 'All', 'shawesome-robots-txt' ) ) + $levels as $level => $label ) : ?>
+				<a class="shrt-chip" href="<?php echo esc_url( shawesome_robots_txt_page_url( array_merge( $args, array( 'status' => '' === $level ? false : $level ) ) ) ); ?>"<?php echo $level === $filter ? ' aria-current="page"' : ''; ?>><?php echo esc_html( $label ); ?> <span data-shrt-count="<?php echo esc_attr( $level ); ?>"><?php echo esc_html( (string) ( '' === $level ? count( $sites ) : $counts[ $level ] ) ); ?></span></a>
 			<?php endforeach; ?>
-		</div>
+		</nav>
 		<span class="shrt-toolbar__space"></span>
-		<label class="screen-reader-text" for="shrt-search"><?php esc_html_e( 'Search sites', 'shawesome-robots-txt' ); ?></label>
-		<input type="search" id="shrt-search" class="shrt-search" placeholder="<?php esc_attr_e( 'Search sites …', 'shawesome-robots-txt' ); ?>">
-		<button type="button" class="button" data-shrt-scan="all"><?php esc_html_e( 'Check all sites', 'shawesome-robots-txt' ); ?></button>
+		<form class="shrt-search" method="get" action="<?php echo esc_url( network_admin_url( 'admin.php' ) ); ?>" role="search">
+			<input type="hidden" name="page" value="shawesome-robots-txt">
+			<?php if ( '' !== $filter ) : ?>
+				<input type="hidden" name="status" value="<?php echo esc_attr( $filter ); ?>">
+			<?php endif; ?>
+			<label class="screen-reader-text" for="shrt-search"><?php esc_html_e( 'Search sites', 'shawesome-robots-txt' ); ?></label>
+			<input type="search" id="shrt-search" name="s" value="<?php echo esc_attr( $search ); ?>">
+			<button type="submit" class="button"><?php esc_html_e( 'Search sites', 'shawesome-robots-txt' ); ?></button>
+		</form>
 	</div>
+
+	<div class="shrt-batch"<?php echo $check_all ? ' data-shrt-start' : ''; ?>>
+		<button type="button" class="button" data-shrt-batch="outdated"<?php disabled( 0, $outdated ); ?>>
+			<?php
+			/* translators: %s: number of sites */
+			printf( esc_html__( 'Check outdated sites (%s)', 'shawesome-robots-txt' ), '<span data-shrt-count="todo">' . esc_html( (string) $outdated ) . '</span>' );
+			?>
+		</button>
+		<button type="button" class="button" data-shrt-batch="all"><?php esc_html_e( 'Check all sites', 'shawesome-robots-txt' ); ?></button>
+		<button type="button" class="button" data-shrt-stop hidden><?php esc_html_e( 'Stop', 'shawesome-robots-txt' ); ?></button>
+		<progress value="0" aria-label="<?php esc_attr_e( 'Checked sites', 'shawesome-robots-txt' ); ?>" hidden></progress>
+		<span class="shrt-batch__text"></span>
+		<span class="screen-reader-text" role="status"></span>
+	</div>
+	<?php
+	wp_print_inline_script_tag(
+		(string) wp_json_encode( $batch, JSON_HEX_TAG | JSON_HEX_AMP ),
+		array(
+			'type' => 'application/json',
+			'id'   => 'shrt-sites',
+		)
+	);
+	?>
 
 	<div class="shrt-table-wrap">
 		<table class="shrt-sites">
@@ -2477,110 +2719,159 @@ function shawesome_robots_txt_render_sites() {
 					<th scope="col"><?php esc_html_e( 'Status', 'shawesome-robots-txt' ); ?></th>
 				</tr>
 			</thead>
-			<?php foreach ( $rows as $row ) : ?>
-				<?php
-				$site_id  = $row['id'];
-				$seo      = shawesome_robots_txt_active_seo_plugins( $site_id );
-				$edit_url = shawesome_robots_txt_page_url( array( 'site' => $site_id ) );
-				$files    = array_map( 'basename', shawesome_robots_txt_candidate_files( $row['host'] ) );
-				?>
-				<tbody class="shrt-site is-<?php echo esc_attr( $row['level'] ); ?>" data-level="<?php echo esc_attr( $row['level'] ); ?>" data-search="<?php echo esc_attr( $row['label'] ); ?>">
-					<tr>
-						<td>
-							<?php if ( $row['own'] ) : ?>
-								<a class="shrt-site__name" href="<?php echo esc_url( $edit_url ); ?>"><?php echo esc_html( $row['label'] ); ?></a>
-								<span class="shrt-site__actions">
-									<a href="<?php echo esc_url( $edit_url ); ?>"><?php esc_html_e( 'Edit rules', 'shawesome-robots-txt' ); ?></a>
-									<a href="<?php echo esc_url( get_home_url( $site_id, 'robots.txt' ) ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'View', 'shawesome-robots-txt' ); ?> <span aria-hidden="true">&#8599;</span><span class="screen-reader-text"><?php esc_html_e( '(opens in a new tab)', 'shawesome-robots-txt' ); ?></span></a>
-									<button type="button" class="button-link" aria-expanded="false" aria-controls="shrt-file-<?php echo esc_attr( (string) $site_id ); ?>"><?php esc_html_e( 'File override', 'shawesome-robots-txt' ); ?></button>
-								</span>
-							<?php else : ?>
-								<span class="shrt-site__name"><?php echo esc_html( $row['label'] ); ?></span>
-							<?php endif; ?>
-						</td>
-						<td>
-							<?php
-							if ( ! $row['own'] ) {
-								echo '–';
-							} else {
-								$mode = shawesome_robots_txt_site_mode( $site_id );
-								/* translators: %s: name of the default mode */
-								$text = '' === $mode ? sprintf( __( '%s (default)', 'shawesome-robots-txt' ), shawesome_robots_txt_mode_label( $settings['mode'] ) ) : shawesome_robots_txt_mode_label( $mode );
-								if ( shawesome_robots_txt_hidden_blocked( $site_id ) ) {
-									$text = __( 'Blocking (hidden site)', 'shawesome-robots-txt' );
-								}
-								echo '<span class="shrt-mode-badge' . ( 'block' === shawesome_robots_txt_mode( $site_id ) || shawesome_robots_txt_hidden_blocked( $site_id ) ? ' is-block' : '' ) . '">' . esc_html( $text ) . '</span>';
-							}
-							?>
-						</td>
-						<td>
-							<?php
-							if ( ! $row['own'] ) {
-								esc_html_e( 'Served by its host', 'shawesome-robots-txt' );
-								/* translators: %s: host name */
-								echo '<span class="shrt-sub">' . esc_html( sprintf( __( 'robots.txt of %s', 'shawesome-robots-txt' ), $row['host'] ) ) . '</span>';
-								if ( $settings['path_sites'] ) {
-									echo '<span class="shrt-sub">' . esc_html( $row['public'] ? __( 'Sitemap line added', 'shawesome-robots-txt' ) : __( 'Disallow line added', 'shawesome-robots-txt' ) ) . '</span>';
-								}
-							} else {
-								$resolved = shawesome_robots_txt_resolve( $site_id );
-								if ( 'file' === $resolved['source'] ) {
-									echo esc_html_x( 'File', 'where the robots.txt comes from', 'shawesome-robots-txt' );
-									echo '<span class="shrt-sub">' . esc_html( basename( $resolved['file'] ) ) . '</span>';
-								} elseif ( 'db' === $resolved['source'] ) {
-									echo esc_html_x( 'Database', 'where the robots.txt comes from', 'shawesome-robots-txt' );
-								} else {
-									echo esc_html_x( 'Generated', 'where the robots.txt comes from', 'shawesome-robots-txt' );
-									/* translators: %s: names of the active SEO plugins */
-									echo '<span class="shrt-sub">' . esc_html( $seo ? sprintf( __( 'WordPress + %s', 'shawesome-robots-txt' ), wp_sprintf( '%l', $seo ) ) : __( 'WordPress', 'shawesome-robots-txt' ) ) . '</span>';
-								}
-								if ( 'file' !== $resolved['source'] && shawesome_robots_txt_ignores_file( $site_id ) && shawesome_robots_txt_find_file( $row['host'] ) ) {
-									echo '<span class="shrt-sub">' . esc_html__( 'Override file ignored', 'shawesome-robots-txt' ) . '</span>';
-								}
-								if ( shawesome_robots_txt_hidden_blocked( $site_id ) ) {
-									echo '<span class="shrt-sub">' . esc_html__( 'Not delivered – site hidden from search engines', 'shawesome-robots-txt' ) . '</span>';
-								}
-							}
-							?>
-						</td>
-						<td><?php echo $seo ? esc_html( implode( ', ', $seo ) ) : '–'; ?></td>
-						<?php if ( $row['own'] ) : ?>
-							<td class="shrt-status" data-shrt-status="<?php echo esc_attr( (string) $site_id ); ?>" data-host="<?php echo esc_attr( $row['host'] ); ?>"<?php echo $check_all || shawesome_robots_txt_status_outdated( $row['status'] ) ? ' data-outdated' : ( shawesome_robots_txt_pending_sitemaps( $row['status'] ) ? ' data-sitemaps' : '' ); ?>>
-								<?php echo shawesome_robots_txt_status_html( $row['items'], $row['status'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in shawesome_robots_txt_status_html(). ?>
-							</td>
-						<?php else : ?>
-							<td>–</td>
-						<?php endif; ?>
-					</tr>
-					<?php if ( $row['own'] ) : ?>
-						<tr class="shrt-file" id="shrt-file-<?php echo esc_attr( (string) $site_id ); ?>" hidden>
-							<td colspan="5">
-								<strong><?php esc_html_e( 'File override', 'shawesome-robots-txt' ); ?></strong>
-								<span class="shrt-sub-inline"><?php esc_html_e( '– a file here replaces the database content, e.g. for deployments', 'shawesome-robots-txt' ); ?></span>
-								<div class="shrt-file__paths">
-									<code>&hellip;/<?php echo esc_html( basename( untrailingslashit( shawesome_robots_txt_dir() ) ) ); ?>/<strong><?php echo esc_html( $files[0] ); ?></strong></code>
-									<?php if ( isset( $files[1] ) ) : ?>
-										<span><?php esc_html_e( 'or', 'shawesome-robots-txt' ); ?></span>
-										<code><?php echo esc_html( $files[1] ); ?></code>
-									<?php endif; ?>
-									<span>
-										<?php
-										$found = shawesome_robots_txt_find_file( $row['host'] );
-										/* translators: %s: file name */
-										echo esc_html( '– ' . __( 'hyphenated name wins', 'shawesome-robots-txt' ) . ' · ' . ( $found ? sprintf( __( 'file found: %s', 'shawesome-robots-txt' ), basename( $found ) ) : __( 'no file found', 'shawesome-robots-txt' ) ) );
-										?>
-									</span>
-								</div>
-							</td>
-						</tr>
-					<?php endif; ?>
-				</tbody>
-			<?php endforeach; ?>
-			<tbody class="shrt-empty" hidden><tr><td colspan="5"><?php esc_html_e( 'No sites match.', 'shawesome-robots-txt' ); ?></td></tr></tbody>
+			<?php array_map( 'shawesome_robots_txt_render_site', $rows ); ?>
+			<?php if ( ! $rows ) : ?>
+				<tbody class="shrt-empty"><tr><td colspan="5"><?php esc_html_e( 'No sites match.', 'shawesome-robots-txt' ); ?></td></tr></tbody>
+			<?php endif; ?>
 		</table>
 	</div>
+	<?php shawesome_robots_txt_render_pagination( $total, $paged, $pages, $args ); ?>
 	<?php /* translators: %s: name of the directory for override files */ ?>
 	<p class="shrt-footnote"><?php echo wp_kses( sprintf( __( 'Override files live in %s. Use "File override" in a row for the exact file name.', 'shawesome-robots-txt' ), '<code>' . esc_html( str_replace( ABSPATH, '', shawesome_robots_txt_dir() ) ) . '</code>' ), array( 'code' => array() ) ); ?></p>
+	<?php
+}
+
+/**
+ * Render the pagination of the overview, with the markup of the list tables
+ * of WordPress.
+ *
+ * @param int   $total Number of matching sites.
+ * @param int   $paged Current page.
+ * @param int   $pages Number of pages.
+ * @param array $args  Query arguments of the filter and the search.
+ */
+function shawesome_robots_txt_render_pagination( $total, $paged, $pages, $args ) {
+	$links = array(
+		array( 1, 'first-page', '«', __( 'First page', 'shawesome-robots-txt' ) ),
+		array( $paged - 1, 'prev-page', '‹', __( 'Previous page', 'shawesome-robots-txt' ) ),
+		null,
+		array( $paged + 1, 'next-page', '›', __( 'Next page', 'shawesome-robots-txt' ) ),
+		array( $pages, 'last-page', '»', __( 'Last page', 'shawesome-robots-txt' ) ),
+	);
+	?>
+	<div class="tablenav bottom">
+		<nav class="tablenav-pages<?php echo 1 === $pages ? ' one-page' : ''; ?>" aria-label="<?php esc_attr_e( 'Pages of the site list', 'shawesome-robots-txt' ); ?>">
+			<?php /* translators: %s: number of sites */ ?>
+			<span class="displaying-num"><?php echo esc_html( sprintf( _n( '%s site', '%s sites', $total, 'shawesome-robots-txt' ), number_format_i18n( $total ) ) ); ?></span>
+			<span class="pagination-links">
+				<?php foreach ( $links as $link ) : ?>
+					<?php if ( ! $link ) : ?>
+						<?php /* translators: 1: current page, 2: number of pages */ ?>
+						<span class="paging-input"><span class="tablenav-paging-text"><?php echo esc_html( sprintf( _x( '%1$s of %2$s', 'page of pages', 'shawesome-robots-txt' ), number_format_i18n( $paged ), number_format_i18n( $pages ) ) ); ?></span></span>
+					<?php elseif ( $link[0] < 1 || $link[0] > $pages || $link[0] === $paged ) : ?>
+						<span class="tablenav-pages-navspan button disabled" aria-hidden="true"><?php echo esc_html( $link[2] ); ?></span>
+					<?php else : ?>
+						<a class="<?php echo esc_attr( $link[1] ); ?> button" href="<?php echo esc_url( shawesome_robots_txt_page_url( $args + array( 'paged' => $link[0] ) ) ); ?>"><span class="screen-reader-text"><?php echo esc_html( $link[3] ); ?></span><span aria-hidden="true"><?php echo esc_html( $link[2] ); ?></span></a>
+					<?php endif; ?>
+				<?php endforeach; ?>
+			</span>
+		</nav>
+	</div>
+	<?php
+}
+
+/**
+ * Render the row of a site in the overview. The script replaces it with a
+ * new one after a check.
+ *
+ * @param array $site Site as returned by shawesome_robots_txt_network_site().
+ */
+function shawesome_robots_txt_render_site( $site ) {
+	$site_id  = $site['id'];
+	$facts    = $site['facts'];
+	$settings = shawesome_robots_txt_get_settings();
+	$seo      = shawesome_robots_txt_active_seo_plugins( $facts );
+	$hidden   = shawesome_robots_txt_visibility_blocked( $facts['public'] );
+	$edit_url = shawesome_robots_txt_page_url( array( 'site' => $site_id ) );
+	$files    = array_map( 'basename', shawesome_robots_txt_candidate_files( $site['host'] ) );
+	?>
+	<tbody class="shrt-site is-<?php echo esc_attr( $site['level'] ); ?>">
+		<tr>
+			<td>
+				<?php if ( $facts['own'] ) : ?>
+					<a class="shrt-site__name" href="<?php echo esc_url( $edit_url ); ?>"><?php echo esc_html( $site['label'] ); ?></a>
+					<span class="shrt-site__actions">
+						<a href="<?php echo esc_url( $edit_url ); ?>"><?php esc_html_e( 'Edit rules', 'shawesome-robots-txt' ); ?></a>
+						<a href="<?php echo esc_url( untrailingslashit( $facts['home'] ) . '/robots.txt' ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'View', 'shawesome-robots-txt' ); ?> <span aria-hidden="true">&#8599;</span><span class="screen-reader-text"><?php esc_html_e( '(opens in a new tab)', 'shawesome-robots-txt' ); ?></span></a>
+						<button type="button" class="button-link" aria-expanded="false" aria-controls="shrt-file-<?php echo esc_attr( (string) $site_id ); ?>"><?php esc_html_e( 'File override', 'shawesome-robots-txt' ); ?></button>
+					</span>
+				<?php else : ?>
+					<span class="shrt-site__name"><?php echo esc_html( $site['label'] ); ?></span>
+				<?php endif; ?>
+			</td>
+			<td>
+				<?php
+				if ( ! $facts['own'] || ! $site['reported'] ) {
+					echo '–';
+				} else {
+					$mode = shawesome_robots_txt_effective_mode( $facts['mode'] );
+					/* translators: %s: name of the default mode */
+					$text = '' === $facts['mode'] ? sprintf( __( '%s (default)', 'shawesome-robots-txt' ), shawesome_robots_txt_mode_label( $mode ) ) : shawesome_robots_txt_mode_label( $mode );
+					if ( $hidden ) {
+						$text = __( 'Blocking (hidden site)', 'shawesome-robots-txt' );
+					}
+					echo '<span class="shrt-mode-badge' . ( 'block' === $mode || $hidden ? ' is-block' : '' ) . '">' . esc_html( $text ) . '</span>';
+				}
+				?>
+			</td>
+			<td>
+				<?php
+				if ( ! $facts['own'] ) {
+					esc_html_e( 'Served by its host', 'shawesome-robots-txt' );
+					/* translators: %s: host name */
+					echo '<span class="shrt-sub">' . esc_html( sprintf( __( 'robots.txt of %s', 'shawesome-robots-txt' ), $site['host'] ) ) . '</span>';
+					if ( $settings['path_sites'] ) {
+						echo '<span class="shrt-sub">' . esc_html( $site['listed'] ? __( 'Sitemap line added', 'shawesome-robots-txt' ) : __( 'Disallow line added', 'shawesome-robots-txt' ) ) . '</span>';
+					}
+				} elseif ( ! $site['reported'] ) {
+					echo '–';
+				} else {
+					if ( 'file' === $facts['source'] ) {
+						echo esc_html_x( 'File', 'where the robots.txt comes from', 'shawesome-robots-txt' );
+						echo '<span class="shrt-sub">' . esc_html( $facts['file'] ) . '</span>';
+					} elseif ( 'db' === $facts['source'] ) {
+						echo esc_html_x( 'Database', 'where the robots.txt comes from', 'shawesome-robots-txt' );
+					} else {
+						echo esc_html_x( 'Generated', 'where the robots.txt comes from', 'shawesome-robots-txt' );
+						/* translators: %s: names of the active SEO plugins */
+						echo '<span class="shrt-sub">' . esc_html( $seo ? sprintf( __( 'WordPress + %s', 'shawesome-robots-txt' ), wp_sprintf( '%l', $seo ) ) : __( 'WordPress', 'shawesome-robots-txt' ) ) . '</span>';
+					}
+					if ( $facts['file_ignored'] ) {
+						echo '<span class="shrt-sub">' . esc_html__( 'Override file ignored', 'shawesome-robots-txt' ) . '</span>';
+					}
+					if ( $hidden ) {
+						echo '<span class="shrt-sub">' . esc_html__( 'Not delivered – site hidden from search engines', 'shawesome-robots-txt' ) . '</span>';
+					}
+				}
+				?>
+			</td>
+			<td><?php echo $seo ? esc_html( implode( ', ', $seo ) ) : '–'; ?></td>
+			<td class="shrt-status" data-shrt-status="<?php echo esc_attr( (string) $site_id ); ?>" data-shrt-format="row">
+				<?php echo $site['items'] ? shawesome_robots_txt_status_html( $site['items'], $site['status'] ) : '–'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in shawesome_robots_txt_status_html(). ?>
+			</td>
+		</tr>
+		<?php if ( $facts['own'] ) : ?>
+			<tr class="shrt-file" id="shrt-file-<?php echo esc_attr( (string) $site_id ); ?>" hidden>
+				<td colspan="5">
+					<strong><?php esc_html_e( 'File override', 'shawesome-robots-txt' ); ?></strong>
+					<span class="shrt-sub-inline"><?php esc_html_e( '– a file here replaces the database content, e.g. for deployments', 'shawesome-robots-txt' ); ?></span>
+					<div class="shrt-file__paths">
+						<code>&hellip;/<?php echo esc_html( basename( untrailingslashit( shawesome_robots_txt_dir() ) ) ); ?>/<strong><?php echo esc_html( $files[0] ); ?></strong></code>
+						<?php if ( isset( $files[1] ) ) : ?>
+							<span><?php esc_html_e( 'or', 'shawesome-robots-txt' ); ?></span>
+							<code><?php echo esc_html( $files[1] ); ?></code>
+						<?php endif; ?>
+						<span>
+							<?php
+							/* translators: %s: file name */
+							echo esc_html( '– ' . __( 'hyphenated name wins', 'shawesome-robots-txt' ) . ( $site['reported'] ? ' · ' . ( '' !== $facts['file'] ? sprintf( __( 'file found: %s', 'shawesome-robots-txt' ), $facts['file'] ) : __( 'no file found', 'shawesome-robots-txt' ) ) : '' ) );
+							?>
+						</span>
+					</div>
+				</td>
+			</tr>
+		<?php endif; ?>
+	</tbody>
 	<?php
 }
 
@@ -2626,7 +2917,7 @@ function shawesome_robots_txt_render_faq() {
 				array(
 					'id'     => 'status',
 					'q'      => __( 'What does the status check?', 'shawesome-robots-txt' ),
-					'a'      => __( 'It requests the robots.txt of the site as crawlers get it and shows whether all crawlers are blocked, how many sitemaps are linked and whether crawlers that collect content for AI training are blocked. It also reports when the robots.txt cannot be loaded, when a physical file is delivered and when the site is hidden from search engines. The result is kept for the time set in the settings.', 'shawesome-robots-txt' ),
+					'a'      => __( 'It requests the robots.txt of the site as crawlers get it and shows whether all crawlers are blocked, how many sitemaps are linked and whether crawlers that collect content for AI training are blocked. It also reports when the robots.txt cannot be loaded, when a physical file is delivered and when the site is hidden from search engines. The result is kept for the time set in the settings. In a network, the overview shows the last result and starts no checks on its own.', 'shawesome-robots-txt' ),
 					'action' => $run,
 				),
 			),
